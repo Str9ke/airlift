@@ -17,3 +17,4 @@ android/build/
 android/app/build/
 android/.idea/
 *.iml
+__pycache__/
