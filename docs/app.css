@@ -243,7 +243,7 @@ td.r, th.r { text-align: right; }
 .rec-v { font-size: 20px; font-weight: 800; margin-top: 6px; font-variant-numeric: tabular-nums; }
 .rec-v small { font-size: 12px; color: var(--text2); font-weight: 600; }
 .rec-s { font-size: 12.5px; color: var(--text2); margin-top: 6px; }
-.rec-pop i { position: absolute; top: -12px; left: var(--x); width: 8px; height: 14px; background: var(--c); border-radius: 2px; animation: rp-fall 2.6s var(--d) ease-in forwards; }
+.rec-pop i { position: absolute; top: -12px; left: var(--x); width: 8px; height: 14px; background: var(--c); border-radius: 2px; animation: rp-fall 1.5s var(--d) ease-in forwards; }
 @keyframes rp-in { from { opacity: 0; } }
 @keyframes rp-pop { from { transform: scale(.4); opacity: 0; } }
 @keyframes rp-bounce { 50% { transform: translateY(-6px) rotate(-6deg); } }
@@ -297,7 +297,7 @@ body.kp-open .sticky-bottom { visibility: hidden; }
 input.kp-on { outline: 2px solid var(--accent); outline-offset: -1px; background: color-mix(in srgb, var(--accent) 10%, var(--bg2)); }
 input[type=number] { caret-color: transparent; }
 body.kp-open .sheet { padding-bottom: 300px; }
-.rec-pop { pointer-events: none; } body.kp-open .rec-pop { align-items: start; padding-top: 18vh; }
+.rec-pop { pointer-events: auto; cursor: pointer; touch-action: none; transition: opacity .18s; } .rec-pop.out { opacity: 0; } body.kp-open .rec-pop { align-items: start; padding-top: 18vh; }
 
 /* ---------- historique */
 .month-h { display: flex; justify-content: space-between; align-items: baseline; margin: 16px 2px 6px; font-weight: 800; font-size: 14px; position: sticky; top: calc(54px + env(safe-area-inset-top, 0px)); background: var(--bg); padding: 4px 0; z-index: 2; }

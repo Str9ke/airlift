@@ -9,7 +9,7 @@ import * as sync from './sync.js';
 import * as MZ from './muscles.js';
 import { PACKS, gearIcon } from './gear.js';
 
-export const APP_VERSION = '1.22.1';
+export const APP_VERSION = '1.22.2';
 const DAYS_ = () => S().days;
 const todayDay = () => DAYS_().find(d => d.wd === new Date().getDay());
 const $ = (s, r = document) => r.querySelector(s);
@@ -274,16 +274,35 @@ function openPack(k) {
 }
 
 // ---------------------------------------------------------------- records en direct
-function celebrateSet(e, s, d, card) {
+// Le record est toujours recalculé à partir des valeurs ACTUELLES des séries validées :
+// une saisie erronée puis corrigée n'en laisse aucune trace (badge et mémoire retirés).
+const REC_RANK = { rep: 1, abs: 2 };
+function liveRecord(e, en, d) {
+  let best = null;
+  for (const s of en.sets) {
+    if (!s.done) continue;
+    const p = C.setPerf(e, s, d.date);
+    const rec = C.recordCheck(e, p, d.date, d.id);
+    if (rec && (!best || REC_RANK[rec.type] > REC_RANK[best.type] || (rec.type === best.type && p > best.perf))) best = { ...rec, perf: p };
+  }
+  return best;
+}
+/** Met à jour badge + mémoire du record de l'exercice. celebrate : popup si le record est nouveau ou plus haut que celui déjà fêté. */
+function refreshRecord(e, en, d, card, celebrate) {
   if (!e) return;
-  const p = C.setPerf(e, s, d.date);
-  const rec = C.recordCheck(e, p, d.date, d.id);
-  if (!rec) return;
   d.records = d.records || {};
+  const rec = liveRecord(e, en, d);
   const prevType = d.records[e.id];
-  if (prevType === 'abs' || (prevType === 'rep' && rec.type === 'rep')) { flashBadge(card, rec.type); return; }
+  flashBadge(card, rec?.type);
+  if (!rec) { delete d.records[e.id]; return; }
+  if (prevType && REC_RANK[rec.type] <= REC_RANK[prevType]) { d.records[e.id] = rec.type; return; }
+  if (!celebrate) return; // frappe en cours : on attend la validation pour fêter
   d.records[e.id] = rec.type;
-  flashBadge(card, rec.type);
+  showRecordPop(e, rec);
+}
+function showRecordPop(e, rec) {
+  const p = rec.perf;
+  $('.rec-pop')?.remove();
   const abs = rec.type === 'abs';
   const unit = C.perfUnit(e);
   const ov = document.createElement('div');
@@ -291,15 +310,24 @@ function celebrateSet(e, s, d, card) {
   ov.innerHTML = `<div class="rec-card"><div class="rec-ico">${abs ? '🏆' : '⚡'}</div><div class="rec-t">${abs ? 'Record absolu !' : 'Record de reprise !'}</div>
     <div class="rec-n">${esc(e.name)}</div><div class="rec-v">${fmt(p)} ${unit} <small>(avant : ${fmt(rec.prev)})</small></div>
     <div class="rec-s">${abs ? 'Ton meilleur niveau de tous les temps' : 'Ton meilleur depuis la reprise'}</div></div>
-    ${abs ? Array.from({ length: 36 }, (_, i) => `<i style="--x:${Math.random() * 100}%;--d:${(Math.random() * .6).toFixed(2)}s;--c:${['#f5b942', '#4fd1c5', '#3b82f6', '#f97366'][i % 4]}"></i>`).join('') : ''}`;
+    ${abs ? Array.from({ length: 36 }, (_, i) => `<i style="--x:${Math.random() * 100}%;--d:${(Math.random() * .3).toFixed(2)}s;--c:${['#f5b942', '#4fd1c5', '#3b82f6', '#f97366'][i % 4]}"></i>`).join('') : ''}`;
   document.body.append(ov);
   if (navigator.vibrate) navigator.vibrate(abs ? [80, 60, 80, 60, 200] : [60, 40, 120]);
-  const close = () => ov.remove();
-  ov.onclick = close; setTimeout(close, abs ? 3200 : 2200);
+  // un toucher n'importe où ferme le message, sans rien activer derrière
+  let done = false;
+  const close = ev => {
+    if (ev) { ev.preventDefault(); ev.stopPropagation(); }
+    if (done) return; done = true;
+    ov.classList.add('out'); setTimeout(() => ov.remove(), 180);
+  };
+  ov.addEventListener('pointerdown', ev => { ev.preventDefault(); ev.stopPropagation(); });
+  ov.addEventListener('click', close);
+  setTimeout(close, abs ? 1700 : 1100);
 }
 function flashBadge(card, type) {
   const h = $('h3', card); if (!h) return;
   $('.rec-tag', h)?.remove();
+  if (!type) return;
   h.insertAdjacentHTML('beforeend', type === 'abs' ? ' <span class="rec-tag pr-badge">🏆 RECORD</span>' : ' <span class="rec-tag rep-badge">⚡ REPRISE</span>');
 }
 
@@ -833,7 +861,7 @@ function sessionEditor(host, d, onChange, opts = {}) {
     const folded = live && done && !openDone.has(en.ex);
     const nx = d.day && e.superset && d.entries[ei + 1] ? getEx(d.entries[ei + 1].ex) : null; // supersets pensés pour les jours du programme
     const head = `<div class="lx-head">${live || reorder ? `<span class="drag" aria-label="Glisser pour déplacer">${ICON.grip}</span>` : ''}<button class="illu-btn" data-illu aria-label="Voir l'exercice et la consigne">${illuHTML(e, 'thumb')}</button>
-      <div class="lx-t" data-fold><h3>${esc(e.name)}${nx ? ' <span class="tag ss">⇄</span>' : ''}</h3>${MZ.musclesText(e) ? `<div class="mus">${esc(MZ.musclesText(e))}</div>` : ''}</div>
+      <div class="lx-t" data-fold><h3>${esc(e.name)}${nx ? ' <span class="tag ss">⇄</span>' : ''}${live && d.records?.[en.ex] === 'abs' ? ' <span class="rec-tag pr-badge">🏆 RECORD</span>' : live && d.records?.[en.ex] === 'rep' ? ' <span class="rec-tag rep-badge">⚡ REPRISE</span>' : ''}</h3>${MZ.musclesText(e) ? `<div class="mus">${esc(MZ.musclesText(e))}</div>` : ''}</div>
       <span class="lx-sp">${sparkline(prev.slice(-3).map(h => h.perf), { w: 44, h: 18 })}</span><button class="mini-btn" data-rm aria-label="Retirer">${ICON.x}</button></div>`;
     if (folded) return `<div class="log-ex done folded" data-ei="${ei}">${head}<div class="lx-sum">✓ ${esc(C.fmtEntry(e, { sets: en.sets }))}</div></div>`;
     const info = [last ? `Dernière ${fdate(last.date).replace(/ \d{4}$/, '')} : ${C.fmtEntry(e, last.entry)}` : 'Première fois : note ta charge de départ', last && sg.note && !sg.why ? `${sg.manual ? '✎' : '▲'} ${sg.note}` : ''].filter(Boolean).join(' · ');
@@ -879,7 +907,11 @@ function sessionEditor(host, d, onChange, opts = {}) {
     const inf = $('[data-info]', card); inf.onclick = () => inf.classList.toggle('full');
     $$('.set-row', card).forEach(row => {
       const s = en.sets[+row.dataset.si];
-      $$('input', row).forEach(inp => inp.oninput = () => { if (inp.value === '') delete s[inp.dataset.k]; else s[inp.dataset.k] = +inp.value; onChange(); });
+      $$('input', row).forEach(inp => {
+        inp.oninput = () => { if (inp.value === '') delete s[inp.dataset.k]; else s[inp.dataset.k] = +inp.value; if (s.done && suggest) refreshRecord(getEx(en.ex), en, d, card, false); onChange(); };
+        // correction d'une série déjà validée : le record est réévalué avec la nouvelle valeur
+        inp.onchange = () => { if (s.done && suggest) { refreshRecord(getEx(en.ex), en, d, card, true); onChange(); } };
+      });
       $('[data-chk]', row).onclick = ev => {
         s.done = !s.done;
         if (s.done) $$('input', row).forEach(inp => { if (inp.value === '' && inp.placeholder !== '') { inp.value = inp.placeholder; s[inp.dataset.k] = +inp.placeholder; } });
@@ -890,7 +922,7 @@ function sessionEditor(host, d, onChange, opts = {}) {
         if (live) { if (all && !en.doneAt) en.doneAt = Date.now(); if (!all) delete en.doneAt; }
         if (s.done && navigator.vibrate) navigator.vibrate(15);
         if (s.done && onSet) onSet(getEx(en.ex), d.entries[+card.dataset.ei + 1]);
-        if (s.done && suggest) celebrateSet(getEx(en.ex), s, d, card);
+        if (suggest) refreshRecord(getEx(en.ex), en, d, card, s.done);
         onChange();
         if (live && all && !was) { openDone.delete(en.ex); onDone && onDone(en); }
       };
@@ -900,7 +932,7 @@ function sessionEditor(host, d, onChange, opts = {}) {
       $$('button', rr).forEach(x => x.classList.toggle('on', +x.dataset.v === s.rir)); if (navigator.vibrate) navigator.vibrate(10); onChange();
     }); });
     $('[data-addset]', card).onclick = () => { en.sets.push({}); delete en.doneAt; onChange(); redraw(); };
-    const ds = $('[data-delset]', card); if (ds) ds.onclick = () => { en.sets.pop(); onChange(); redraw(); };
+    const ds = $('[data-delset]', card); if (ds) ds.onclick = () => { en.sets.pop(); if (suggest) refreshRecord(getEx(en.ex), en, d, card, false); onChange(); redraw(); };
     $('[data-plan]', card).onclick = () => editPlan(getEx(en.ex));
   });
   // glisser-déposer (poignée ⠿) pour changer l'ordre des exercices
