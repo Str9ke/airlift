@@ -98,13 +98,49 @@ def remote_put(path, text, message):
         raise SystemExit("Envoi impossible : " + r.stderr[:300])
 
 
+def qr_page(k):
+    """Page locale avec la clé en QR code (à scanner avec l'appareil photo du téléphone), ouverte dans le navigateur.
+    Rien ne passe par internet ; la page est effacée dès qu'on appuie sur une touche dans la fenêtre."""
+    try:
+        import segno
+    except ImportError:
+        print("  (QR code indisponible : python -m pip install segno)")
+        return
+    p = os.path.join(DOSSIER, "cle-qr.html")
+    svg = segno.make(k, error="m").svg_inline(scale=10, border=2, dark="#000", light="#fff")
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(f"""<!doctype html><meta charset="utf-8"><title>Clé AirLift</title>
+<body style="font-family:system-ui;text-align:center;padding:30px;background:#fff;color:#111">
+<h2>Clé de chiffrement AirLift</h2><p>Scanne ce code avec l'appareil photo du téléphone, copie le texte affiché,
+puis colle-le dans AirLift › Réglages › Sauvegarde en ligne › Clé de chiffrement.</p>{svg}
+<p style="font:600 22px monospace;letter-spacing:2px">{k}</p><p style="color:#888">Ferme cet onglet une fois la clé enregistrée.</p></body>""")
+    try:
+        os.startfile(p)
+        print("  ✓ QR code ouvert dans le navigateur (à scanner avec le téléphone).")
+    except Exception:
+        print("  QR code : " + p)
+    try:
+        input("\n  Appuie sur Entrée une fois la clé enregistrée dans l'appli (la page du QR code sera effacée)… ")
+    except EOFError:
+        pass
+    if os.path.exists(p):
+        os.remove(p)
+
+
 def main():
     if len(sys.argv) < 2 or sys.argv[1] not in ("cle", "lire", "chiffrer"):
         print(__doc__)
         return 1
     cmd = sys.argv[1]
     if cmd == "cle":
-        print("\n  Clé de chiffrement AirLift :\n\n      " + cle() + "\n")
+        k = cle()
+        print("\n  Clé de chiffrement AirLift :\n\n      " + k + "\n")
+        try:  # copiée dans le presse-papiers de Windows (Ctrl+V dans un gestionnaire de mots de passe)
+            subprocess.run(["clip"], input=k.encode("ascii"), check=True)
+            print("  ✓ Copiée dans le presse-papiers du PC.")
+        except Exception:
+            pass
+        qr_page(k)
         print("  À saisir une fois dans l'appli : Réglages › Sauvegarde en ligne › Clé de chiffrement.")
         print("  Garde-la aussi ailleurs (gestionnaire de mots de passe) : sans elle, la sauvegarde en ligne est illisible.")
         return 0
