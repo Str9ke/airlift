@@ -638,7 +638,15 @@ def main():
     ap.add_argument("--local", action="store_true", help="ne pas télécharger ni envoyer")
     ap.add_argument("--hors-ligne", action="store_true", help="analyser sans télécharger")
     ap.add_argument("--tout", action="store_true")
+    ap.add_argument("--tache", action="store_true", help="lancement par la tâche planifiée (sans fenêtre, journal)")
     a = ap.parse_args()
+    if a.tache:
+        # tâche planifiée au démarrage du PC : tout le compte rendu va dans un journal
+        d = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "AirLift")
+        os.makedirs(d, exist_ok=True)
+        sys.stdout = sys.stderr = open(os.path.join(d, "running-journal.txt"), "a", encoding="utf-8")
+        print("\n==", dt.datetime.now().strftime("%Y-%m-%d %H:%M"))
+        time.sleep(60)  # laisse le réseau s'établir après l'ouverture de session
     if not (a.local or a.hors_ligne):
         download(a.tout)
     prof = json.load(open(os.path.join(BASE, "profile.json"), encoding="utf-8"))

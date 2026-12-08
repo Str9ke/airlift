@@ -23,6 +23,7 @@ import sys
 DOSSIER = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "AirLift")
 CLE = os.path.join(DOSSIER, "cle.txt")
 REPO = "Str9ke/airlift-data"
+NOWIN = {"creationflags": 0x08000000} if os.name == "nt" else {}  # pas de fenêtre noire (tâche planifiée)
 ITER = 250000
 ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # sans 0/O ni 1/I : facile à recopier
 
@@ -75,10 +76,10 @@ def decrypt(env, passw=None):
 
 def remote_get(path):
     r = subprocess.run(["gh", "api", f"repos/{REPO}/contents/{path}", "-H", "Accept: application/vnd.github.raw+json"],
-                       capture_output=True)
+                       capture_output=True, **NOWIN)
     if r.returncode != 0:
         return None, None
-    sha = subprocess.run(["gh", "api", f"repos/{REPO}/contents/{path}", "--jq", ".sha"], capture_output=True, text=True).stdout.strip()
+    sha = subprocess.run(["gh", "api", f"repos/{REPO}/contents/{path}", "--jq", ".sha"], capture_output=True, text=True, **NOWIN).stdout.strip()
     return r.stdout.decode("utf-8"), sha
 
 
@@ -92,7 +93,7 @@ def remote_put(path, text, message):
     os.makedirs(DOSSIER, exist_ok=True)
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(body, f)
-    r = subprocess.run(["gh", "api", "-X", "PUT", f"repos/{REPO}/contents/{path}", "--input", tmp], capture_output=True, text=True)
+    r = subprocess.run(["gh", "api", "-X", "PUT", f"repos/{REPO}/contents/{path}", "--input", tmp], capture_output=True, text=True, **NOWIN)
     os.remove(tmp)
     if r.returncode != 0:
         raise SystemExit("Envoi impossible : " + r.stderr[:300])
