@@ -680,7 +680,7 @@ def main():
 
 
 def send(txt):
-    """Envoie running.json CHIFFRÉ dans le dépôt privé (clé de %APPDATA%\AirLift\cle.txt)."""
+    """Envoie running.json CHIFFRÉ dans le dépôt privé (clé : %APPDATA%/AirLift/cle.txt)."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import airlift_crypto as AC
     AC.remote_put("running.json", json.dumps(AC.encrypt(txt)), "Running · " + dt.datetime.now().strftime("%d/%m/%Y %H:%M"))
