@@ -1,4 +1,4 @@
 {
- "version": "1.22.2",
- "notes": "Records : une saisie corrigée n'est plus comptée comme record (badge et mémoire recalculés sur les valeurs actuelles) ; message de record plus bref, fermé d'un toucher n'importe où sans cliquer derrière"
+ "version": "1.23.0",
+ "notes": "Onglet Running : analyse des sorties Garmin (4x4 norvégien détecté et analysé intervalle par intervalle, seuil, footings, VO2max, records, graphiques détaillés) ; sauvegarde en ligne chiffrée de bout en bout (AES-256)"
 }

@@ -2,17 +2,17 @@
 // - Réseau d'abord pour tout le code : en ligne, tu as TOUJOURS la dernière version publiée.
 // - Cache en secours : hors ligne, l'app fonctionne avec la dernière version téléchargée.
 // - Photos d'exercices du catalogue : cache d'abord (elles ne changent jamais).
-const VERSION = '1.22.2';
+const VERSION = '1.23.0';
 const CACHE = 'airlift-' + VERSION;
 const IMG_CACHE = 'airlift-img';
-const ASSETS = ['./', 'index.html', 'app.css?v=' + VERSION, 'js/app.js?v=' + VERSION, 'js/store.js', 'js/calc.js', 'js/charts.js', 'js/program.js', 'js/media.js', 'js/sync.js', 'js/muscles.js', 'js/gear.js',
+const ASSETS = ['./', 'index.html', 'app.css?v=' + VERSION, 'js/app.js?v=' + VERSION, 'js/store.js', 'js/calc.js', 'js/charts.js', 'js/program.js', 'js/media.js', 'js/sync.js', 'js/muscles.js', 'js/gear.js', 'js/running.js', 'js/crypt.js',
   'vendor/Sortable.min.js', 'manifest.webmanifest', 'icon.svg', 'data/catalog.json'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', e => {
-  e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE && k !== IMG_CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE && k !== IMG_CACHE && k !== 'airlift-running').map(k => caches.delete(k)))).then(() => self.clients.claim()));
 });
 
 async function networkFirst(req, key) {

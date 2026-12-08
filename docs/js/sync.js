@@ -1,6 +1,7 @@
 // Synchronisation en ligne vers un dépôt GitHub PRIVÉ (ex. Str9ke/airlift-data, fichier airlift.json).
 // Chaque modification est envoyée quelques secondes après (ou dès que le réseau revient).
 // La clé d'accès reste sur le téléphone (localStorage) et n'est jamais incluse dans les données.
+import { encrypt, decrypt, isEnvelope, normKey } from './crypt.js';
 const CFG_KEY = 'airlift.sync';
 const API = 'https://api.github.com';
 const listeners = new Set();
@@ -16,10 +17,13 @@ function save() { try { localStorage.setItem(CFG_KEY, JSON.stringify(cfg)); } ca
 function set(st, msg = '') { status.state = st; status.msg = msg; listeners.forEach(fn => fn(status)); }
 
 export const onStatus = fn => { listeners.add(fn); return () => listeners.delete(fn); };
-export const config = () => ({ repo: cfg.repo || '', path: cfg.path || 'airlift.json', hasToken: !!cfg.token });
+export const config = () => ({ repo: cfg.repo || '', path: cfg.path || 'airlift.json', hasToken: !!cfg.token, hasKey: !!cfg.key });
+/** Sauvegarde configurée mais clé de chiffrement absente : rien n'est envoyé ni lu. */
+export const locked = () => enabled() && !cfg.key;
 export const enabled = () => !!(cfg.token && cfg.repo);
 
-export function configure({ token, repo, path }) {
+export function configure({ token, repo, path, key }) {
+  if (key !== undefined) cfg.key = normKey(key);
   if (token !== undefined) cfg.token = token.trim();
   if (repo !== undefined) cfg.repo = repo.trim().replace(/^https:\/\/github.com\//, '').replace(/\/$/, '');
   if (path !== undefined) cfg.path = path.trim() || 'airlift.json';
@@ -70,7 +74,7 @@ export async function pull() {
     if (!meta) { set('idle', 'aucune sauvegarde en ligne'); return null; }
     cfg.sha = meta.sha; save();
     const content = meta.content && meta.encoding === 'base64' ? meta.content : (await gh('GET', `/repos/${cfg.repo}/git/blobs/${meta.sha}`)).content;
-    const obj = JSON.parse(b64dec(content));
+    const obj = await open(JSON.parse(b64dec(content)));
     set('ok');
     return obj;
   } catch (e) {
@@ -81,10 +85,12 @@ export async function pull() {
 
 async function push(txt) {
   if (busy) { again = txt; return; }
+  if (!cfg.key) { pending = txt; set('error', 'clé de chiffrement requise (Réglages)'); return; }
   busy = true;
   try {
     set('busy', 'envoi');
-    const body = { message: 'AirLift · ' + new Date().toLocaleString('fr-FR'), content: b64enc(txt) };
+    // chiffré sur le téléphone : GitHub ne reçoit jamais les données en clair
+    const body = { message: 'AirLift · ' + new Date().toLocaleString('fr-FR'), content: b64enc(JSON.stringify(await encrypt(txt, cfg.key))) };
     if (cfg.sha === undefined) cfg.sha = await remoteSha();
     if (cfg.sha) body.sha = cfg.sha;
     let r;
@@ -120,6 +126,33 @@ export function flush(getTxt) {
   if (timer || pending || status.state === 'pending') { clearTimeout(timer); timer = null; pending = null; push(getTxt()); }
 }
 export const retry = getTxt => { if (enabled() && (pending || status.state === 'error' || status.state === 'offline')) { pending = null; push(getTxt()); } };
+
+/** Lit un autre fichier JSON du même dépôt privé (ex. running.json déposé par le PC). null si absent. */
+export async function pullFile(path) {
+  if (!enabled()) return null;
+  const meta = await gh('GET', `/repos/${cfg.repo}/contents/${encodeURIComponent(path)}`);
+  if (!meta) return null;
+  const content = meta.content && meta.encoding === 'base64' ? meta.content : (await gh('GET', `/repos/${cfg.repo}/git/blobs/${meta.sha}`)).content;
+  return open(JSON.parse(b64dec(content)));
+}
+
+/** Contenu lu en ligne -> données en clair (déchiffrées avec la clé de ce téléphone). */
+async function open(obj) {
+  if (!isEnvelope(obj)) return obj; // ancienne sauvegarde non chiffrée : lue une dernière fois, le prochain envoi la chiffre
+  if (!cfg.key) throw new Error('clé de chiffrement requise (Réglages)');
+  return JSON.parse(await decrypt(obj, cfg.key));
+}
+
+/** Vérifie qu'une clé déchiffre bien la sauvegarde en ligne (true), ou qu'il n'y a rien de chiffré à vérifier (null). */
+export async function checkKey(key) {
+  const meta = await gh('GET', fileUrl());
+  if (!meta) return null;
+  const content = meta.content && meta.encoding === 'base64' ? meta.content : (await gh('GET', `/repos/${cfg.repo}/git/blobs/${meta.sha}`)).content;
+  const obj = JSON.parse(b64dec(content));
+  if (!isEnvelope(obj)) return null;
+  await decrypt(obj, normKey(key));
+  return true;
+}
 
 /** Vérifie la configuration : accès au dépôt. */
 export async function test() {

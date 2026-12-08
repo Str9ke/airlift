@@ -8,8 +8,9 @@ import { illuHTML, illuOf, shrinkPhoto, loadCatalog, catUrl } from './media.js';
 import * as sync from './sync.js';
 import * as MZ from './muscles.js';
 import { PACKS, gearIcon } from './gear.js';
+import { renderRunning } from './running.js';
 
-export const APP_VERSION = '1.22.2';
+export const APP_VERSION = '1.23.0';
 const DAYS_ = () => S().days;
 const todayDay = () => DAYS_().find(d => d.wd === new Date().getDay());
 const $ = (s, r = document) => r.querySelector(s);
@@ -102,7 +103,7 @@ function render() {
   document.body.classList.toggle('in-session', ui.tab === 'log' && !!S().draft);
   const v = $('#view');
   v.className = S().settings.density === 'compact' ? 'compact' : '';
-  ({ prog: renderProg, log: renderLog, stats: renderStats, body: renderBody, hist: renderHist })[ui.tab](v);
+  ({ prog: renderProg, log: renderLog, stats: renderStats, body: renderBody, hist: renderHist, run: x => renderRunning(x, { sheet, toast, isActive: () => ui.tab === 'run' && !$('#sheet-root').children.length }) })[ui.tab](v);
 }
 
 // ================================================================ PROGRAMME
@@ -1496,11 +1497,16 @@ function drawSyncCard(host) {
     host.innerHTML = `<p>Toutes tes modifications (séances, exercices, ordre, réglages, séance en cours) sont envoyées automatiquement dans un dépôt GitHub <b>privé</b> à toi. Si tu changes de téléphone ou réinstalles l'app, tout revient tout seul — et je peux lire ta configuration pour t'aider.</p>
       <div class="field"><label>Dépôt privé</label><input id="sy-repo" value="${esc(c.repo || 'Str9ke/airlift-data')}" autocapitalize="off" spellcheck="false"></div>
       <div class="field"><label>Clé d'accès (fine-grained token)</label><input id="sy-token" type="password" autocomplete="off" placeholder="github_pat_…"><div class="hint">github.com › Settings › Developer settings › Fine-grained tokens › Generate : « Only select repositories » = ce dépôt, permission <b>Contents : Read and write</b>.</div></div>
+      ${keyField()}
       <button class="btn primary block" id="sy-go">Activer la sauvegarde en ligne</button>`;
     $('#sy-go', host).onclick = async () => {
+      const key = $('#sy-key', host).value;
+      if (C_normKey(key).length < 16) { toast('Entre la clé de chiffrement (affichée sur le PC)', 3500); return; }
       sync.configure({ repo: $('#sy-repo', host).value, token: $('#sy-token', host).value });
       try {
         await sync.test();
+        await sync.checkKey(key);
+        sync.configure({ key });
         const remote = await sync.pull();
         if (remote && remote.exercises) {
           const when = remote.meta?.updatedAt ? new Date(remote.meta.updatedAt).toLocaleString('fr-FR') : '?';
@@ -1516,10 +1522,26 @@ function drawSyncCard(host) {
   }
   host.innerHTML = `<div class="row"><span class="sync-dot s-${st.state}"></span><span class="grow"><b>${esc(c.repo)}</b> · ${SYNC_TXT[st.state] || st.state}${st.state === 'error' && st.msg ? ' (' + esc(st.msg) + ')' : ''}</span></div>
     ${st.at ? `<div class="sub" style="margin:4px 0 0">Dernier envoi : ${new Date(st.at).toLocaleString('fr-FR')}</div>` : ''}
+    ${c.hasKey ? `<div class="sub" style="margin:6px 0 0">🔒 Chiffré de bout en bout (AES-256) : GitHub ne voit que des données illisibles. <button class="linkish" id="sy-chkey">Changer la clé</button></div>`
+      : `<div class="key-warn"><b>🔒 Clé de chiffrement requise</b><p class="sub" style="margin:4px 0 8px">La sauvegarde est maintenant chiffrée. Tant que la clé n'est pas entrée, rien n'est envoyé ni lu (tes données restent sur le téléphone).</p>${keyField()}<button class="btn primary block" id="sy-setkey">Valider la clé</button></div>`}
     <div class="grid2" style="margin-top:10px"><button class="btn" id="sy-now">Synchroniser maintenant</button><button class="btn" id="sy-off">Déconnecter</button></div>`;
   $('#sy-now', host).onclick = () => { store.persist(true); store.flush(); };
+  const sk = $('#sy-setkey', host);
+  if (sk) sk.onclick = async () => {
+    const key = $('#sy-key', host).value;
+    if (C_normKey(key).length < 16) { toast('Clé trop courte', 3000); return; }
+    try { await sync.checkKey(key); } catch (err) { toast('Échec : ' + err.message, 4000); return; }
+    sync.configure({ key });
+    try { if (await store.pullRemote()) { C.invalidate(); S()._rev = (S()._rev || 0) + 1; render(); } } catch (e) { /* */ }
+    store.persist(true); store.flush(); toast('Clé enregistrée : sauvegarde chiffrée');
+    drawSyncCard(host);
+  };
+  const ck = $('#sy-chkey', host);
+  if (ck) ck.onclick = async () => { if (await confirmBox('Oublier la clé de chiffrement sur ce téléphone ? (il faudra la ressaisir)', 'Oublier')) { sync.configure({ key: '' }); drawSyncCard(host); } };
   $('#sy-off', host).onclick = async () => { if (await confirmBox('Arrêter la sauvegarde en ligne sur ce téléphone ? (les données restent sur le téléphone et en ligne)', 'Déconnecter')) { sync.disconnect(); drawSyncCard(host); } };
 }
+const C_normKey = k => String(k || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+const keyField = () => `<div class="field"><label>Clé de chiffrement</label><input id="sy-key" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXX"><div class="hint">Affichée sur le PC par <b>tools\\Clé AirLift.cmd</b>. Elle reste sur ce téléphone : sans elle, personne ne peut lire la sauvegarde.</div></div>`;
 async function applyRemote(remote) {
   store.importJSON(JSON.stringify(remote));
   C.invalidate(); S()._rev = (S()._rev || 0) + 1; render();
