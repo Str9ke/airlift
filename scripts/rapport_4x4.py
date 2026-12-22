@@ -98,7 +98,7 @@ def lines(xlabels, series, unit, dec=1, h=230, seps=None, ref=None):
     Y = lambda v: m["t"] + (1 - (v - lo) / (hi - lo)) * (h - m["t"] - m["b"])
     o = [f'<svg viewBox="0 0 {W} {h}" width="100%" role="img">']
     for t in ticks(lo, hi):
-        o.append(f'<line x1="{m["l"]}" x2="{W - m["r"]}" y1="{Y(t):.1f}" y2="{Y(t):.1f}" class="g"/><text x="{m["l"] - 6}" y="{Y(t) + 4:.1f}" class="ax" text-anchor="end">{fr(t, 0)}</text>')
+        o.append(f'<line x1="{m["l"]}" x2="{W - m["r"]}" y1="{Y(t):.1f}" y2="{Y(t):.1f}" class="g"/><text x="{m["l"] - 6}" y="{Y(t) + 4:.1f}" class="ax" text-anchor="end">{fr(t, 0 if hi - lo >= 5 else 1 if hi - lo >= 0.5 else 2)}</text>')
     for k in seps or []:
         xs = (X(k - 1) + X(k)) / 2
         o.append(f'<line x1="{xs:.1f}" x2="{xs:.1f}" y1="{m["t"]}" y2="{h - m["b"]}" class="sep"/>')
