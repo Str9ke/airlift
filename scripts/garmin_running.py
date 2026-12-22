@@ -493,6 +493,10 @@ def analyse_session(group, ctx):
             kind, label = "4x4part", f"4x4 incomplet ({len(held)}/4 tenus)" + ("" if planned else " (libre)")
         if planned and planned.get("swapped"):
             notes.append("Tours effort/récupération inversés sur la montre : effort reconnu à la vitesse.")
+        if free4:
+            # 4x4 libre : on ne garde que les blocs de ~4 min (pas l'échauffement un peu rapide, pas les accélérations)
+            bst = four
+            notes.append("4x4 couru sans programme montre : intervalles reconnus à la vitesse et au cardio (début/fin à ±10 s près).")
     else:
         b20 = bw.get(1200)
         cont = max((b["dur"] for b in bst), default=0)
@@ -651,7 +655,7 @@ def main():
         download(a.tout)
     prof = json.load(open(os.path.join(BASE, "profile.json"), encoding="utf-8"))
     ud = ((prof.get("profile") or {}).get("userData") or {})
-    rhr = {k: v for k, v in (prof.get("rhr") or {}).items() if v}
+    rhr = {k: v for k, v in (prof.get("rhr") or {}).items() if v and 30 <= v <= 100}  # écarte les valeurs aberrantes de Garmin
     groups = load_runs()
     # FC max : plus haute moyenne sur 10 s jamais enregistrée en course (écarte les pics parasites)
     hrmax = 0
