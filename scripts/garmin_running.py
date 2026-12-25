@@ -18,7 +18,8 @@ Analyse :
 - type de séance : 4x4 norvégien (complet, incomplet, tentative), seuil, tempo, footing (plat ou nature),
   fartlek, marche/rando ;
 - VO2max estimée : relation vitesse-cardio (ACSM sur l'allure corrigée de la pente, % de FC de réserve),
-  à côté de la valeur de la montre.
+  à côté de la valeur de la montre ;
+- cardio non fiable (ceinture au signal dégradé) : passages repérés, signalés et exclus de tous les calculs de cardio.
 """
 import argparse
 import bisect
@@ -123,6 +124,7 @@ def stream_of(raw):
         "pw": col("directPower"),
         "cad": col("directDoubleCadence") if "directDoubleCadence" in ix else col("directRunCadence"),
         "pc": col("directPerformanceCondition"),
+        "resp": col("directRespirationRate"),
     }
     keep = [i for i, t in enumerate(s["ts"]) if t]
     for k in s:
@@ -143,14 +145,14 @@ def ffill(a):
 def merge_streams(parts):
     """Plusieurs activités d'une même séance -> un seul flux (temps réel, distance cumulée)."""
     t0 = parts[0]["ts"][0]
-    out = {k: [] for k in ("t", "d", "hr", "v", "gap", "ele", "pw", "cad", "pc")}
+    out = {k: [] for k in ("t", "d", "hr", "v", "gap", "ele", "pw", "cad", "pc", "resp")}
     d_off = 0.0
     for p in parts:
         d = ffill(p["d"])
         for i in range(len(p["ts"])):
             out["t"].append(p["ts"][i] - t0)
             out["d"].append(d_off + (d[i] or 0))
-            for k in ("hr", "v", "gap", "ele", "pw", "cad", "pc"):
+            for k in ("hr", "v", "gap", "ele", "pw", "cad", "pc", "resp"):
                 out[k].append(p[k][i])
         d_off += (d[-1] or 0) if d else 0
     for k in ("hr", "ele"):
@@ -201,6 +203,22 @@ def rolling(a, w):
     return [(c[min(n, i + h + 1)] - c[max(0, i - h)]) / (min(n, i + h + 1) - max(0, i - h)) for i in range(n)]
 
 
+def rolling_hr(a, w):
+    """Comme rolling, pour un cardio à trous : None si moins de 60 % de valeurs fiables dans la fenêtre."""
+    n = len(a)
+    c, k = [0.0], [0]
+    for x in a:
+        c.append(c[-1] + (x or 0))
+        k.append(k[-1] + (1 if x else 0))
+    h = w // 2
+    out = []
+    for i in range(n):
+        lo, hi = max(0, i - h), min(n, i + h + 1)
+        m = k[hi] - k[lo]
+        out.append((c[hi] - c[lo]) / m if m and m >= 0.6 * (hi - lo) else None)
+    return out
+
+
 def mean(a):
     a = [x for x in a if x is not None]
     return sum(a) / len(a) if a else None
@@ -208,6 +226,109 @@ def mean(a):
 
 def r1(x, n=1):
     return None if x is None else round(x, n)
+
+
+# ================================================================ fiabilité du cardio
+
+def solve(A, b):
+    """Petit système linéaire (pivot de Gauss)."""
+    n = len(b)
+    M = [r[:] + [x] for r, x in zip(A, b)]
+    for i in range(n):
+        p = max(range(i, n), key=lambda k: abs(M[k][i]))
+        M[i], M[p] = M[p], M[i]
+        if abs(M[i][i]) < 1e-9:
+            return None
+        for k in range(n):
+            if k != i:
+                f = M[k][i] / M[i][i]
+                M[k] = [x - f * y for x, y in zip(M[k], M[i])]
+    return [M[i][n] / M[i][i] for i in range(n)]
+
+
+def runs_of(flags, start=0):
+    """Plages [a, b) où flags est vrai, à partir de start."""
+    out, a = [], None
+    for i in range(start, len(flags) + 1):
+        on = i < len(flags) and flags[i]
+        if on and a is None:
+            a = i
+        if not on and a is not None:
+            out.append((a, i))
+            a = None
+    return out
+
+
+def bad_hr(s):
+    """Passages où la ceinture cardio lit trop haut -> [(a, b, écart en bpm)].
+
+    La ceinture calcule la respiration à partir des battements : quand son signal se dégrade, la respiration
+    disparaît du fichier. Seul, ce trou ne prouve rien (le cardio reste souvent juste). On exige en plus que le
+    cardio lu s'écarte nettement de celui attendu pour l'effort (puissance lissée + durée, appris sur les passages
+    fiables de la même séance), par rapport aux instants fiables juste avant et juste après.
+    Sans ceinture (cardio au poignet), pas de respiration, donc pas de contrôle possible.
+    """
+    n = len(s["hr"])
+    resp = s.get("resp") or []
+    if n < 900 or s["hr"][0] is None or not any(resp):
+        return []
+    src = [x or 0 for x in s["pw"]] if sum(1 for x in s["pw"] if x) > n * 0.5 else [x * 100 for x in s["gap"]]
+    eff, v = [], src[0]
+    for x in src:  # le cardio suit l'effort avec ~40 s de retard
+        v += (x - v) / 40
+        eff.append(v)
+    ok, last = [], -99
+    for i in range(n):  # le cardio affiché met ~45 s à redevenir juste après le retour du signal
+        if not resp[i]:
+            last = i
+        ok.append(i - last > 45)
+    fit = [i for i in range(240, n) if ok[i]]
+    if len(fit) < 480:
+        return []
+    X = [(1.0, eff[i] / 100, i / 3600) for i in fit]
+    A = [[sum(r[j] * r[k] for r in X) + (1e-3 * len(X) if j == k == 2 else 0) for k in range(3)] for j in range(3)]
+    c = solve(A, [sum(r[j] * s["hr"][i] for r, i in zip(X, fit)) for j in range(3)])
+    if not c or not -5 <= c[1] <= 40:  # relation effort-cardio incohérente (marche, puissance absente) : on s'abstient
+        return []
+    res = [s["hr"][i] - (c[0] + c[1] * eff[i] / 100 + c[2] * i / 3600) for i in range(n)]
+    r60 = [x - 500 for x in rolling([x + 500 for x in res], 60)]
+    spans = []
+    for a, b in runs_of([not x for x in resp], 60):
+        if b - a < 30:
+            continue
+        if spans and a - spans[-1][1] < 60:
+            spans[-1][1] = b
+        else:
+            spans.append([a, b])
+    out = []
+    for a, b in spans:
+        near = [res[i] for i in range(max(0, a - 120), a) if ok[i]][-60:] + [res[i] for i in range(b, min(n, b + 180)) if ok[i]][:60]
+        ref = mean(near) or 0
+        parts = [(x + a, y + a) for x, y in runs_of([r60[i] - ref >= 5 for i in range(a, b)])]
+        parts = [(x, y) for x, y in parts if y - x >= 40 and max(r60[x:y]) - ref >= 10]
+        if not parts:
+            continue
+        if sum(y - x for x, y in parts) >= 0.4 * (b - a):
+            e = b  # tout le passage est douteux, plus le temps que l'affichage redescende
+            while e < n and e - b < 60 and res[e] - ref > 5:
+                e += 1
+            parts = [(a, e)]
+        else:
+            parts = [(max(a, x - 15), min(b, y + 15)) for x, y in parts]
+        out += [(x, y, mean(res[x:y]) - ref) for x, y in parts]
+    return out
+
+
+def prepare(group):
+    """Flux d'une séance à 1 s ; « hr » sans les passages non fiables (None), « hrRaw » tel que lu par la montre."""
+    s = resample(merge_streams([x["s"] for x in group]))
+    s["hrRaw"] = s["hr"]
+    s["bad"] = bad_hr(s)
+    if s["bad"]:
+        s["hr"] = s["hrRaw"][:]
+        for a, b, _ in s["bad"]:
+            s["hr"][a:b] = [None] * (b - a)
+    return s
 
 
 # ================================================================ statistiques d'un segment
@@ -228,7 +349,7 @@ def seg_stats(s, a, b, ctx):
     out = {
         "a": a, "b": b, "dur": dur, "dist": round(dist), "v": r1(v * 3.6, 2), "gap": r1((gap or 0) * 3.6, 2),
         "hr": r1(mean(hr), 0), "hrMax": max(x for x in hr if x is not None) if any(hr) else None, "hrEnd": r1(hr_end, 0),
-        "hrStart": hr[0], "pw": r1(mean([x for x in s["pw"][a:b] if x]), 0), "cad": r1(mean([x for x in s["cad"][a:b] if x]), 0),
+        "hrStart": hr[0], "hrOk": round(sum(1 for x in hr if x) / len(hr), 2), "pw": r1(mean([x for x in s["pw"][a:b] if x]), 0), "cad": r1(mean([x for x in s["cad"][a:b] if x]), 0),
         "gain": r1(gain, 0), "loss": r1(loss, 0), "net": r1((ele[-1] - ele[0]) if ele else None, 1),
     }
     out["grade"] = r1(out["net"] / dist * 100, 1) if out["net"] is not None and dist > 50 else None
@@ -279,9 +400,9 @@ def best_window(s, w):
 def speed_at_hr(s, target=150, rhr=None):
     """Vitesse (corrigée de la pente) attendue à un cardio donné : régression sur des minutes stables."""
     xs, ys = [], []
-    gap60, hr60 = rolling(s["gap"], 60), rolling(s["hr"], 60)
+    gap60, hr60 = rolling(s["gap"], 60), rolling_hr(s["hr"], 60)
     for i in range(300, len(gap60), 30):  # après 5 min (cardio stabilisé)
-        if gap60[i] > 1.4 and 115 <= hr60[i] <= 175:
+        if gap60[i] > 1.4 and hr60[i] and 115 <= hr60[i] <= 175:
             xs.append(hr60[i])
             ys.append(gap60[i])
     if len(xs) < 8 or max(xs) - min(xs) < 6:
@@ -388,7 +509,8 @@ def judge_block(st, ref, ctx, easy):
         else:
             run = 0
     sustained = sum(1 for g in gap15 if g >= target * 0.97)
-    intense = (st["gap"] or 0) / 3.6 >= easy * 1.1 and (st["hrMax"] or 0) >= hard_hr
+    # cardio en grande partie non fiable : on juge l'intensité à la vitesse seule
+    intense = (st["gap"] or 0) / 3.6 >= easy * 1.1 and (st["hrOk"] < 0.5 or (st["hrMax"] or 0) >= hard_hr)
     if not intense:
         status = "soft"
     elif drop_at is not None and drop_at < st["dur"] - 20:
@@ -428,7 +550,7 @@ def load_runs():
 def analyse_session(group, ctx):
     a0 = group[0]["a"]
     day = a0["startTimeLocal"][:10]
-    s = resample(merge_streams([x["s"] for x in group]))
+    s = prepare(group)
     t0 = group[0]["s"]["ts"][0]
     laps = []
     for x in group:
@@ -448,13 +570,13 @@ def analyse_session(group, ctx):
         # capteur cardio qui décroche (cardio qui chute alors que la vitesse tient) : pas d'estimation de VO2max
         m = st["mins"]
         st["hrGlitch"] = bool(m and len(m) >= 2 and all(x["gap"] and x["gap"] >= 0.8 * (st["gap"] or 0) for x in m) and st["hrMax"] and m[-1]["hr"] and m[-1]["hr"] < st["hrMax"] - 15 and m[-1]["gap"] and m[-1]["gap"] >= 0.95 * (st["gap"] or 0))
-        st["vo2"] = None if st["hrGlitch"] or st["status"] in ("cracked", "soft") or st["dur"] < 180 else r1(vo2_from(mean([m["gap"] for m in st["mins"][-2:]]) if st["mins"] else st["gap"], st["hrEnd"], rhr, ctx["hrmax"]), 1)
+        st["vo2"] = None if st["hrGlitch"] or st["status"] in ("cracked", "soft") or st["dur"] < 180 or st["hrOk"] < 0.8 else r1(vo2_from(mean([m["gap"] for m in st["mins"][-2:]]) if st["mins"] else st["gap"], st["hrEnd"], rhr, ctx["hrmax"]), 1)
     # récupérations entre blocs : cardio en fin de récup, baisse de cardio en 60 s
     for i in range(len(bst) - 1):
         a, b = bst[i]["b"], bst[i + 1]["a"]
         if b - a > 20:
             hr = s["hr"][a:b]
-            bst[i]["rec"] = {"dur": b - a, "hrEnd": r1(mean(hr[-15:]), 0), "drop60": r1((mean(hr[:5]) or 0) - (mean(hr[55:65]) or 0), 0) if len(hr) > 65 else None,
+            bst[i]["rec"] = {"dur": b - a, "hrEnd": r1(mean(hr[-15:]), 0), "drop60": r1(mean(hr[:5]) - mean(hr[55:65]), 0) if len(hr) > 65 and mean(hr[:5]) and mean(hr[55:65]) else None,
                              "gap": r1(mean(s["gap"][a:b]) * 3.6, 2)}
     dist_km = whole["dist"] / 1000
     gain_km = (whole["gain"] or 0) / max(dist_km, 0.1)
@@ -515,6 +637,13 @@ def analyse_session(group, ctx):
     for i, b in enumerate(bst):
         if b.get("hrGlitch"):
             notes.append(f"Bloc {i + 1} : le cardio chute en fin de bloc ({fr(b['hrMax'], 0)} → {fr(b['mins'][-1]['hr'], 0)} bpm) alors que la vitesse tient : capteur décroché, cardio de ce passage ignoré.")
+    bad = s["bad"]
+    hr_bad = None
+    if bad:
+        tot = sum(b - a for a, b, _ in bad)
+        bias = sum((b - a) * d for a, b, d in bad) / tot
+        hr_bad = {"spans": [[a, b] for a, b, _ in bad], "dur": tot, "pct": round(tot / whole["dur"] * 100), "bias": r1(bias, 0),
+                  "hrWatch": r1(mean(s["hrRaw"]), 0), "hrMaxWatch": max(x for x in s["hrRaw"] if x)}
     # VO2max estimée de la séance
     vo2s = [b["vo2"] for b in bst if b.get("vo2") and b["status"] != "soft"]
     if not vo2s and kind in ("threshold", "tempo", "steady") and bw.get(1200):
@@ -532,11 +661,13 @@ def analyse_session(group, ctx):
         "v150": speed_at_hr(s, 150), "vo2": r1(stx.median(vo2s), 1) if vo2s else None,
         "best": {str(k): v for k, v in bw.items() if v}, "planned": planned, "blocks": bst, "notes": notes,
     }
+    if hr_bad:
+        sess["hrBad"] = hr_bad
     # flux allégé (toutes les 5 s) pour les graphiques des séances structurées
     if kind not in ("short",):
         step = 5 if kind not in ("easy", "trail", "walk", "steady") else 15
         sess["stream"] = {
-            "t": [int(x) for x in s["t"][::step]], "hr": [r1(x, 0) for x in rolling(s["hr"], 5)[::step]],
+            "t": [int(x) for x in s["t"][::step]], "hr": [r1(x, 0) for x in rolling(s["hrRaw"], 5)[::step]],
             "gap": [r1(x * 3.6, 1) for x in rolling(s["gap"], 15)[::step]],
             "ele": [r1(x, 1) for x in rolling(s["ele"], 15)[::step]] if s["ele"] and s["ele"][0] is not None else [],
         }
@@ -567,7 +698,7 @@ def compare(sessions, ctx):
     for x in fours:
         bs = [b for b in x["blocks"] if 200 <= b["dur"] <= 280][:4]
         x["score"] = r1(stx.mean([b["gap"] for b in bs]), 2) if bs else None
-        x["scoreHr"] = r1(stx.mean([b["hr"] for b in bs]), 0) if bs else None
+        x["scoreHr"] = r1(mean([b["hr"] for b in bs]), 0)
     best = max(full, key=lambda x: x["score"] or 0) if full else None
     for x in fours:
         if best and x["score"]:
@@ -592,7 +723,7 @@ def verdict(x, best, ctx):
         return
     if x["kind"] == "4x4try":
         out.append(f"Structure 4x4 lancée mais aucun intervalle à haute intensité : cardio moyen {fr(x['scoreHr'], 0)} bpm "
-                   f"({round(x['scoreHr'] / hrmax * 100)} % de la FC max) pour {fr(x['score'])} km/h. Séance d'endurance de fait.")
+                   f"({round((x['scoreHr'] or 0) / hrmax * 100)} % de la FC max) pour {fr(x['score'])} km/h. Séance d'endurance de fait.")
     for i, b in enumerate(bs if x["kind"] != "4x4try" else []):
         n = i + 1
         if b["status"] == "cracked":
@@ -616,7 +747,7 @@ def verdict(x, best, ctx):
     if best and x is not best and x.get("pctBest"):
         dh = (x["scoreHr"] or 0) - (best["scoreHr"] or 0)
         out.append(f"Niveau : {x['pctBest']:.0f} % de ton meilleur 4x4 ({frdate(best['date'])}, {fr(best['score'])} km/h de moyenne, {fr(best['scoreHr'], 0)} bpm)"
-                   + (f", avec un cardio moyen plus bas de {-dh:.0f} bpm sur les intervalles." if dh <= -4 else "."))
+                   + (f", avec un cardio moyen plus bas de {-dh:.0f} bpm sur les intervalles." if dh <= -4 and x["scoreHr"] else "."))
 
 
 def summary(sessions, best, recs, ctx):
@@ -662,8 +793,8 @@ def main():
     for g in groups:
         for x in g:
             h = ffill(x["s"]["hr"])
-            if h and h[0] is not None:
-                hrmax = max(hrmax, max(rolling(h, 10)))
+            if h and h[0] is not None and max(rolling(h, 10)) > hrmax:
+                hrmax = max(hrmax, max((y for y in rolling_hr(prepare([x])["hr"], 10) if y), default=0))
     hrmax = round(hrmax)
     ctx = {"hrmax": hrmax, "rhr": rhr, "rhr_default": stx.median(rhr.values()) if rhr else 60}
     sessions = [analyse_session(g, ctx) for g in groups]

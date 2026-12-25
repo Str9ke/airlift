@@ -54,6 +54,9 @@ const GROUPS = [
 const kindCls = k => k === '4x4' ? 'rk-ok' : k.startsWith('4x4') ? 'rk-part' : k.startsWith('threshold') || k === 'tempo' ? 'rk-thr' : k === 'intervals' || k === 'fartlek' ? 'rk-int' : 'rk-easy';
 const STATUS = { held: ['✓', 'tenu'], faded: ['↘', 'tenu, en baisse'], cracked: ['✗', 'lâché'], soft: ['–', 'pas intense'] };
 const is4 = x => x.kind === '4x4' || x.kind === '4x4part';
+// passages où la ceinture cardio lisait trop haut (repérés sur le PC, exclus des calculs)
+const isBad = (x, t) => !!x.hrBad && x.hrBad.spans.some(([a, b]) => t >= a && t < b);
+const badSpans = x => x.hrBad.spans.map(([a, b]) => `${mmss(a)} à ${mmss(b)}`).join(', ');
 const blocks4 = x => x.blocks.filter(b => b.dur >= 200 && b.dur <= 280).slice(0, 4);
 
 // ---------------------------------------------------------------- onglet
@@ -121,7 +124,7 @@ export function renderRunning(v, h) {
     const rows = ss.filter(x => f(x.kind));
     $('#r-list', v).innerHTML = rows.slice(0, run.limit).map(x => `<button class="card run-row" data-sid="${x.id}">
       <div class="rr-top"><b>${sdate(x.date)}</b><span class="rk ${kindCls(x.kind)}">${esc(x.label)}</span></div>
-      <div class="rr-meta">${km(x.dist)} km · ${dur(x.dur)} · ${pace(x.v)}/km · ${n0(x.hr)} bpm${x.gain ? ` · D+ ${n0(x.gain)} m` : ''}${x.pctBest != null ? ` · <b>${fmt(x.pctBest, 0)} %</b> du meilleur 4x4` : ''}</div></button>`).join('')
+      <div class="rr-meta">${km(x.dist)} km · ${dur(x.dur)} · ${pace(x.v)}/km · ${n0(x.hr)} bpm${x.hrBad ? ' <span class="hr-bad" title="Cardio non fiable par moments, passages exclus">⚠ cardio</span>' : ''}${x.gain ? ` · D+ ${n0(x.gain)} m` : ''}${x.pctBest != null ? ` · <b>${fmt(x.pctBest, 0)} %</b> du meilleur 4x4` : ''}</div></button>`).join('')
       + (rows.length > run.limit ? `<button class="btn block" id="r-more">Afficher plus (${rows.length - run.limit})</button>` : '');
     const m = $('#r-more', v); if (m) m.onclick = () => { run.limit += 25; list(); };
     $$('[data-sid]', $('#r-list', v)).forEach(b => b.onclick = () => openSession(b.dataset.sid, h));
@@ -154,7 +157,7 @@ function fourCard(x, best) {
   return `<div class="card run-4" data-sid="${x.id}">
     <div class="rr-top"><b>${sdate(x.date)}</b><span class="rk ${kindCls(x.kind)}">${esc(x.label)}</span></div>
     ${intervalTable(x, best)}
-    <div class="run-notes">${x.notes.map(n => `<p>${esc(n)}</p>`).join('')}</div>
+    <div class="run-notes">${x.hrBad ? `<p class="hr-bad">⚠ Cardio non fiable de ${badSpans(x)} : exclu des calculs.</p>` : ''}${x.notes.map(n => `<p>${esc(n)}</p>`).join('')}</div>
     <div class="sub" style="text-align:right">Détail, minute par minute ›</div></div>`;
 }
 
@@ -191,13 +194,16 @@ function openSession(id, h) {
     <div class="kpis run-kpis">
       <div class="kpi"><b>${km(x.dist)}</b><span>km · ${dur(x.dur)}</span></div>
       <div class="kpi"><b>${pace(x.v)}</b><span>/km (${kmh(x.v)} km/h)<br><small>pente corrigée ${pace(x.gap)}</small></span></div>
-      <div class="kpi"><b>${n0(x.hr)}</b><span>bpm moy.<br><small>max ${n0(x.hrMax)} · repos ${n0(x.rhr)}</small></span></div>
+      <div class="kpi"><b>${n0(x.hr)}</b><span>bpm moy.${x.hrBad ? ' fiables' : ''}<br><small>max ${n0(x.hrMax)} · ${x.hrBad ? `montre ${n0(x.hrBad.hrWatch)}/${n0(x.hrBad.hrMaxWatch)}` : `repos ${n0(x.rhr)}`}</small></span></div>
       <div class="kpi"><b>${n0(x.gain)} m</b><span>D+ (${fmt(x.gainKm || 0, 1)} m/km)<br><small>D− ${n0(x.loss)} m</small></span></div>
       <div class="kpi"><b>${n0(x.pw)} W</b><span>puissance moy.<br><small>cadence ${n0(x.cad)} pas/min</small></span></div>
       <div class="kpi"><b>${x.vo2 ? kmh(x.vo2) : x.garminVo2 ?? '–'}</b><span>VO2max ${x.vo2 ? 'estimée' : 'montre'}<br><small>montre ${x.garminVo2 ?? '–'} · effet ${fmt(x.teAer || 0, 1)}/${fmt(x.teAn || 0, 1)}</small></span></div>
     </div>
     <div class="sub" style="margin:2px 0 10px">Temps ≥ 85 % FC max : ${mmss(x.t85)} · ≥ 90 % : ${mmss(x.t90)}${x.v150 ? ` · ${kmh(x.v150)} km/h à 150 bpm` : ''}${x.load ? ` · charge ${n0(x.load)}` : ''}</div>
-    ${x.stream ? `<div class="card" style="padding:8px 6px"><div id="rs-chart"></div><div class="legend" style="margin:4px 6px 0"><span><i class="blk"></i>Blocs d'effort détectés</span></div></div>` : ''}
+    ${x.hrBad ? `<div class="card hr-warn"><b>⚠ Cardio non fiable pendant ${mmss(x.hrBad.dur)} (${n0(x.hrBad.pct)} % de la séance)</b>
+      <p>Le signal de la ceinture s'est dégradé et le cardio affiché dépasse d'environ <b>${n0(x.hrBad.bias)} bpm</b> celui attendu pour ton effort : ${badSpans(x)}.</p>
+      <p>Ces passages sont exclus des moyennes, des temps par intensité et des estimations. La charge, l'effet et la VO2max de la montre, eux, utilisent encore le cardio faux.</p></div>` : ''}
+    ${x.stream ? `<div class="card" style="padding:8px 6px"><div id="rs-chart"></div><div class="legend" style="margin:4px 6px 0"><span><i class="blk"></i>Blocs d'effort détectés</span>${x.hrBad ? '<span><i class="bad"></i>Cardio non fiable</span>' : ''}</div></div>` : ''}
     ${x.stream && bl.length >= 2 ? `<div class="card"><b>${is4(x) || x.kind === '4x4try' ? 'Intervalles' : 'Blocs'} superposés</b><div class="sub" style="margin:2px 0 4px">Même départ pour chaque ${is4(x) ? 'intervalle' : 'bloc'} : on voit où et quand la vitesse baisse, et comment le cardio monte.</div>
       ${legendHTML(bl.slice(0, 4).map((b, i) => [(is4(x) ? 'Intervalle ' : 'Bloc ') + (i + 1), SERIES[i]]))}
       <div class="sub" style="margin-top:6px;font-weight:700">Vitesse corrigée de la pente (km/h)</div><div id="rs-ov1"></div>
@@ -256,6 +262,7 @@ function runChart(host, x) {
     p.y0 = y; p.Y = v => y + (1 - (v - lo) / (hi - lo)) * p.h; p.lo = lo; p.hi = hi;
     // blocs d'effort
     for (const b of x.blocks) sv('rect', { x: X(b.a), y, width: Math.max(1, X(b.b) - X(b.a)), height: p.h, class: 'blk-band' }, svg);
+    if (p.key === 'hr' && x.hrBad) for (const [a, b] of x.hrBad.spans) sv('rect', { x: X(a), y, width: Math.max(1, X(Math.min(b, T)) - X(a)), height: p.h, class: 'bad-band' }, svg);
     for (const tv of ticks(lo, hi)) { sv('line', { x1: m.l, x2: W - m.r, y1: p.Y(tv), y2: p.Y(tv), class: 'grid' }, svg); const t = sv('text', { x: m.l - 4, y: p.Y(tv) + 3.5, class: 'axis', 'text-anchor': 'end' }, svg); t.textContent = fmt(tv, 0); }
     const lab = sv('text', { x: m.l + 4, y: y + 11, class: 'axis' }, svg); lab.textContent = p.label;
     let d = '', pen = false;
@@ -275,7 +282,7 @@ function runChart(host, x) {
     let i = 0; while (i < s.t.length - 1 && s.t[i + 1] <= t) i++;
     cross.setAttribute('x1', X(s.t[i])); cross.setAttribute('x2', X(s.t[i])); cross.setAttribute('visibility', 'visible');
     const bi = x.blocks.findIndex(b => s.t[i] >= b.a && s.t[i] < b.b);
-    tip.innerHTML = `<b>${Math.floor(s.t[i] / 60)}:${String(s.t[i] % 60).padStart(2, '0')}</b><span>${s.gap[i] != null ? fmt(s.gap[i], 1) + ' km/h* · ' + pace(s.gap[i]) + '/km' : ''}</span><span>${s.hr[i] ?? '–'} bpm${s.ele?.length ? ` · ${fmt(s.ele[i] ?? 0, 0)} m` : ''}</span>${bi >= 0 ? `<em>bloc ${bi + 1}</em>` : ''}`;
+    tip.innerHTML = `<b>${Math.floor(s.t[i] / 60)}:${String(s.t[i] % 60).padStart(2, '0')}</b><span>${s.gap[i] != null ? fmt(s.gap[i], 1) + ' km/h* · ' + pace(s.gap[i]) + '/km' : ''}</span><span>${s.hr[i] ?? '–'} bpm${isBad(x, s.t[i]) ? ' (non fiable)' : ''}${s.ele?.length ? ` · ${fmt(s.ele[i] ?? 0, 0)} m` : ''}</span>${bi >= 0 ? `<em>bloc ${bi + 1}</em>` : ''}`;
     tip.style.display = 'block';
     const tw = tip.offsetWidth; tip.style.left = Math.min(W - tw - 2, Math.max(2, X(s.t[i]) - tw / 2)) + 'px'; tip.style.top = '0px';
   };
@@ -296,7 +303,7 @@ function overlayChart(host, x, key, unit, dec = 1) {
   const s = x.stream, bs = x.blocks.slice(0, 4);
   const lines = bs.map((b, i) => {
     const pts = [];
-    for (let k = 0; k < s.t.length; k++) if (s.t[k] >= b.a && s.t[k] < b.b && s[key][k] != null && !(key === 'gap' && s[key][k] < 3)) pts.push([s.t[k] - b.a, s[key][k]]);
+    for (let k = 0; k < s.t.length; k++) if (s.t[k] >= b.a && s.t[k] < b.b && s[key][k] != null && !(key === 'gap' && s[key][k] < 3) && !(key === 'hr' && isBad(x, s.t[k]))) pts.push([s.t[k] - b.a, s[key][k]]);
     return { i, pts, color: SERIES[i] };
   }).filter(l => l.pts.length > 3);
   if (!lines.length) { host.innerHTML = ''; return; }

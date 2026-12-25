@@ -24,7 +24,7 @@ ZONES = [("Z1 récup", .70, "#6b7a93"), ("Z2 endurance", .80, "#199e70"), ("Z3 t
 
 def analyse(g, hrmax):
     a = g[0]["a"]
-    s = G.resample(G.merge_streams([x["s"] for x in g]))
+    s = G.prepare(g)  # cardio sans les passages non fiables (None)
     n = len(s["t"])
     hr, gap, ele = s["hr"], s["gap"], G.rolling(s["ele"], 15)
     mv = [i for i in range(n) if gap[i] > 1.3 and hr[i]]
@@ -35,21 +35,24 @@ def analyse(g, hrmax):
         p = hr[i] / hrmax
         z[next(k for k, (_, lim, _) in enumerate(ZONES) if p < lim)] += 1
     w = [i for i in mv if s["t"][i] >= 600]  # dérive mesurée après 10 min d'échauffement
-    h1, h2 = w[:len(w) // 2], w[len(w) // 2:]
+    # moitiés du temps de course (cardio fiable ou non), puis on ne garde que les secondes fiables
+    run = [i for i in range(n) if gap[i] > 1.3 and s["t"][i] >= 600]
+    mid = run[len(run) // 2]
+    h1, h2 = [i for i in w if i < mid], [i for i in w if i >= mid]
     ef = lambda ix: st.mean(gap[i] for i in ix) / st.mean(hr[i] for i in ix)
     terr = {"up": [], "dn": [], "fl": []}
     for i in range(30, n - 30, 10):
         dd = s["d"][i + 15] - s["d"][i - 15]
-        if gap[i] <= 1.3 or dd < 20:
+        if gap[i] <= 1.3 or dd < 20 or not hr[i]:
             continue
         gr = (ele[i + 15] - ele[i - 15]) / dd * 100
         terr["up" if gr > 3 else "dn" if gr < -3 else "fl"].append((s["v"][i] * 3.6, gap[i] * 3.6, hr[i]))
     tm = lambda k, j: round(st.mean(x[j] for x in terr[k]), 2) if len(terr[k]) >= 3 else None
     return {
         "date": a["startTimeLocal"][:10], "place": a.get("locationName"), "dist": round(s["d"][-1]), "dur": n,
-        "v": s["d"][-1] / n * 3.6, "gap": st.mean(gap[i] for i in mv) * 3.6, "hr": st.mean(hr[i] for i in mv), "hrMax": max(hr),
+        "v": s["d"][-1] / n * 3.6, "gap": st.mean(gap[i] for i in mv) * 3.6, "hr": st.mean(hr[i] for i in mv), "hrMax": max(x for x in hr if x), "bad": sum(b - a for a, b, _ in s["bad"]) / 60,
         "gain": sum(max(0, ele[i] - ele[i - 1]) for i in range(1, n)), "z": [x / sum(z) * 100 for x in z],
-        "drift": (ef(h1) / ef(h2) - 1) * 100 if h1 and h2 else None,
+        "drift": (ef(h1) / ef(h2) - 1) * 100 if min(len(h1), len(h2)) >= 300 else None,
         "eff": st.mean(gap[i] * 60 for i in mv) / st.mean(hr[i] for i in mv),
         "stops": sum(1 for i in range(n) if gap[i] < 1.3) / 60,
         "cad": st.mean(x for x in s["cad"] if x) if any(s["cad"]) else None,
@@ -108,8 +111,8 @@ def main():
     avg = lambda L, k, j: (lambda v: st.mean(v) if v else None)([r[k][j] for r in L if r[k][j] is not None])
     table = "<table><thead><tr><th>Date</th><th>Lieu</th><th class='r'>km</th><th class='r'>Durée</th><th class='r'>Arrêts</th><th class='r'>Allure*</th><th class='r'>FC</th><th class='r'>% Z2</th><th class='r'>Dérive</th><th class='r'>m/batt.</th><th class='r'>D+</th></tr></thead><tbody>" + "".join(
         f"<tr><td>{frdate(r['date'])}</td><td>{html.escape(r['place'] or '')}</td><td class='r'>{fr(r['dist'] / 1000, 1)}</td><td class='r'>{r['dur'] // 60} min</td><td class='r'>{fr(r['stops'], 1)} min</td>"
-        f"<td class='r'>{fr(r['gap'], 1)} km/h</td><td class='r'>{fr(r['hr'], 0)}</td><td class='r'>{fr(r['z'][1], 0)} %</td><td class='r'>{fr(r['drift'], 1)} %</td><td class='r'>{fr(r['eff'], 2)}</td><td class='r'>{fr(r['gain'], 0)} m</td></tr>"
-        for r in rows) + "</tbody></table><div class='sub'>* vitesse en mouvement corrigée de la pente · dérive = perte d'efficacité (vitesse ÷ cardio) entre la 1re et la 2e moitié, après 10 min</div>"
+        f"<td class='r'>{fr(r['gap'], 1)} km/h</td><td class='r'>{fr(r['hr'], 0)}{' ⚠' if r['bad'] else ''}</td><td class='r'>{fr(r['z'][1], 0)} %</td><td class='r'>{fr(r['drift'], 1)} %</td><td class='r'>{fr(r['eff'], 2)}</td><td class='r'>{fr(r['gain'], 0)} m</td></tr>"
+        for r in rows) + "</tbody></table><div class='sub'>* vitesse en mouvement corrigée de la pente · dérive = perte d'efficacité (vitesse ÷ cardio) entre la 1re et la 2e moitié, après 10 min" + (" · ⚠ passages au cardio non fiable exclus (" + ", ".join(f"{r['date'][8:10]}/{r['date'][5:7]} : {fr(r['bad'], 0)} min" for r in rows if r["bad"]) + ")" if any(r["bad"] for r in rows) else "") + "</div>"
     cards = [
         ("Répartition dans les zones cardio", f"Un footing d'endurance doit être surtout en Z2 ({round(z2[0])}–{round(z2[1])} bpm, 70–80 % de ta FC max {hrmax}).",
          '<div class="lg">' + "".join(f'<span><i style="background:{c}"></i>{n}</span>' for n, _, c in ZONES) + "</div>" + stacked(lab, [r["z"] for r in rows])),

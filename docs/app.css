@@ -549,6 +549,11 @@ body.in-session .timer-bar b { font-size: 20px; }
 .blk-grid span { font-size: 11.5px; color: var(--text2); }
 .chart .blk-band { fill: color-mix(in srgb, var(--gold) 14%, transparent); }
 .legend i.blk { width: 12px; height: 10px; border-radius: 2px; background: color-mix(in srgb, var(--gold) 30%, transparent); }
+.chart .bad-band { fill: color-mix(in srgb, var(--bad) 22%, transparent); }
+.legend i.bad { width: 12px; height: 10px; border-radius: 2px; background: color-mix(in srgb, var(--bad) 40%, transparent); }
+.hr-bad { color: var(--bad); font-weight: 700; }
+.hr-warn { border-color: color-mix(in srgb, var(--bad) 50%, var(--line)); background: color-mix(in srgb, var(--bad) 8%, var(--card)); }
+.hr-warn p { font-size: 13px; margin: 6px 0 0; line-height: 1.4; }
 .tip span { display: block; }
 .key-warn { margin-top: 10px; padding: 10px; border-radius: 12px; border: 1px solid color-mix(in srgb, var(--gold) 50%, var(--line)); background: color-mix(in srgb, var(--gold) 8%, transparent); }
 .linkish { color: var(--accent); font-weight: 700; text-decoration: underline; background: none; padding: 0; font-size: inherit; }

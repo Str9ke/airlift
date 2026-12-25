@@ -10,7 +10,7 @@ import * as MZ from './muscles.js';
 import { PACKS, gearIcon } from './gear.js';
 import { renderRunning } from './running.js';
 
-export const APP_VERSION = '1.23.0';
+export const APP_VERSION = '1.24.0';
 const DAYS_ = () => S().days;
 const todayDay = () => DAYS_().find(d => d.wd === new Date().getDay());
 const $ = (s, r = document) => r.querySelector(s);
