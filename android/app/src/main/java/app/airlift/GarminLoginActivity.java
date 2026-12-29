@@ -2,14 +2,21 @@ package app.airlift;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
+import android.text.Html;
 import android.view.Gravity;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
@@ -19,13 +26,18 @@ import android.webkit.WebViewClient;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import org.json.JSONException;
+import org.json.JSONObject;
+
 import java.io.ByteArrayInputStream;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
  * Connexion sur la page officielle de Garmin. L'appli n'y injecte rien et ne lit aucun champ : elle attend seulement
- * le ticket à usage unique que Garmin remet à la fin. Captures d'écran bloquées, cookies effacés en sortant.
+ * le ticket à usage unique que Garmin remet à la fin, et affiche les messages que Garmin lui confie. Captures d'écran bloquées, cookies effacés en sortant.
  */
 public class GarminLoginActivity extends Activity {
     static final String TICKET = "ticket";
@@ -33,29 +45,38 @@ public class GarminLoginActivity extends Activity {
     private static final int DARK = 0xFF121212;
     private WebView web;
     private TextView bar;
-    private boolean done;
+    private boolean done, seen;
+    private AlertDialog box;
+    private int limit;
+    private long limitAt;
+    private final List<String> steps = new ArrayList<>();
+    private final Runnable slow = () -> { if (!seen && !done) { note("rien après 20 s"); bar.setText("La page tarde à s'afficher. Touche « Bloqué ? »."); } };
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE);
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setBackgroundColor(DARK);
-        box.setFitsSystemWindows(true);
-        bar = new TextView(this);
-        bar.setTextColor(0xFFEEF3FB);
-        bar.setBackgroundColor(0xFF1B2A41);
-        bar.setTextSize(14);
-        bar.setGravity(Gravity.CENTER);
-        int p = Math.round(10 * getResources().getDisplayMetrics().density);
-        bar.setPadding(p, p, p, p);
-        box.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(DARK);
+        root.setFitsSystemWindows(true);
+        LinearLayout top = new LinearLayout(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setBackgroundColor(0xFF1B2A41);
+        bar = text("Chargement de la page de Garmin…", 14, 0xFFEEF3FB);
+        top.addView(bar, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        TextView help = text("Bloqué ?", 14, 0xFF7CC4FF);
+        help.setOnClickListener(v -> stuck());
+        top.addView(help);
+        TextView quit = text("Fermer", 14, 0xFF7CC4FF);
+        quit.setOnClickListener(v -> finish());
+        top.addView(quit);
+        root.addView(top, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         web = new WebView(this);
         web.setBackgroundColor(DARK); // page Garmin en thème sombre, au fond transparent
-        box.addView(web, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
-        setContentView(box);
+        root.addView(web, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        setContentView(root);
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
@@ -64,12 +85,7 @@ public class GarminLoginActivity extends Activity {
         // crochet prévu par la page Garmin pour les applications : elle y annonce la fin de la connexion
         web.addJavascriptInterface(new Object() {
             @JavascriptInterface
-            public void handleEvent(String json) {
-                Matcher m = ST.matcher(String.valueOf(json));
-                if (!m.find()) return;
-                String t = m.group(1);
-                runOnUiThread(() -> { if (garmin(Uri.parse(String.valueOf(web.getUrl())))) finishWith(t); });
-            }
+            public void handleEvent(String json) { runOnUiThread(() -> event(String.valueOf(json))); }
         }, "GMNEventHandler");
         web.setWebViewClient(new WebViewClient() {
             @Override
@@ -90,11 +106,88 @@ public class GarminLoginActivity extends Activity {
             public void onPageStarted(WebView v, String url, android.graphics.Bitmap i) {
                 Uri u = Uri.parse(url);
                 if (ticket(u)) { v.stopLoading(); return; }
-                if (!garmin(u)) { v.stopLoading(); bar.setText("Site inconnu bloqué. Reviens en arrière."); return; }
+                if (!garmin(u)) { v.stopLoading(); note("site bloqué"); bar.setText("Site inconnu bloqué. Reviens en arrière."); return; }
+                note("page " + u.getPath());
                 bar.setText("Page officielle de Garmin : " + u.getHost());
             }
+            @Override
+            public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
+                note("réseau " + e.getErrorCode() + " " + r.getUrl().getHost() + r.getUrl().getPath());
+                if (r.isForMainFrame() && garmin(r.getUrl())) tell("Page inaccessible", "La page de Garmin ne répond pas. Vérifie ta connexion internet.", "Réessayer", GarminLoginActivity.this::load);
+            }
+            @Override
+            public void onReceivedHttpError(WebView v, WebResourceRequest r, WebResourceResponse e) {
+                if (!garmin(r.getUrl())) return;
+                int code = e.getStatusCode();
+                note("code " + code + " " + r.getUrl().getPath());
+                if (code == 429 || code == 403) { limit = code; limitAt = SystemClock.elapsedRealtime(); }
+                if (r.isForMainFrame()) tell("Page refusée par Garmin", hint("Garmin répond par une erreur (code " + code + ")."), "Réessayer", GarminLoginActivity.this::load);
+            }
         });
+        load();
+    }
+
+    private TextView text(String t, int size, int color) {
+        TextView v = new TextView(this);
+        int p = Math.round(12 * getResources().getDisplayMetrics().density);
+        v.setText(t); v.setTextSize(size); v.setTextColor(color); v.setPadding(p, p, p, p);
+        return v;
+    }
+    private void load() {
+        seen = false;
         web.loadUrl(BuildConfig.GARMIN_SSO + "?clientId=GCM_ANDROID_DARK&service=" + Uri.encode(GarminAccess.SERVICE));
+        web.removeCallbacks(slow);
+        web.postDelayed(slow, 20_000);
+    }
+
+    /**
+     * Garmin n'écrit pas ses messages dans la page (mot de passe refusé, code expiré, trop d'essais) : il les confie à
+     * l'application, qui doit les afficher. Sans cela la page semble figée.
+     */
+    private void event(String json) {
+        if (done || !garmin(Uri.parse(String.valueOf(web.getUrl())))) return;
+        seen = true;
+        Matcher m = ST.matcher(json);
+        if (m.find()) { finishWith(m.group(1)); return; }
+        JSONObject j, d;
+        try { j = new JSONObject(json); } catch (JSONException e) { note("message illisible"); return; }
+        d = j.optJSONObject("data");
+        String type = j.optString("eventType");
+        note(type + " " + j.optString("flowName") + " " + j.optString("logMessage"));
+        if (type.equals("COMMUNICATION")) {
+            JSONObject c = d == null ? null : d.optJSONObject("communication");
+            String msg = c == null ? "" : Html.fromHtml(c.optString("message"), Html.FROM_HTML_MODE_COMPACT).toString().trim();
+            if (!msg.isEmpty()) tell("Message de Garmin", hint(msg), "OK", null);
+        }
+        else if (type.equals("SESSION_EXPIRED")) tell("Page expirée", "Garmin a fermé cette page de connexion, souvent parce qu'elle est restée ouverte trop longtemps. Recommence.", "Recommencer", this::load);
+        else if (type.equals("USER_AUTHENTICATED")) tell("Connexion incomplète", "Garmin a accepté ta connexion mais n'a pas donné l'accès. Recommence.", "Recommencer", this::load);
+        else if (type.equals("USER_EXIT")) tell("Connexion refusée", "Garmin a arrêté la connexion pour ce compte.", "Fermer", this::finish);
+    }
+    private String hint(String msg) {
+        if (limit == 0 || SystemClock.elapsedRealtime() - limitAt > 5000) return msg;
+        return msg + (limit == 429 ? "\n\nGarmin limite les essais pour le moment (429). Attends une heure avant de recommencer."
+                : "\n\nGarmin a bloqué cet essai (403). Essaie avec une autre connexion : 4G au lieu du Wi-Fi, ou l'inverse.");
+    }
+    private void tell(String title, String msg, String button, Runnable then) {
+        if (isFinishing()) return;
+        if (box != null) box.dismiss();
+        box = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert).setTitle(title).setMessage(msg)
+                .setPositiveButton(button, (x, w) -> { if (then != null) then.run(); }).show();
+    }
+
+    // ------------------------------------------------------------------ « Bloqué ? » : étapes techniques à copier
+    /** Étapes, chemins et codes seulement : jamais le texte des champs ni celui des messages. */
+    private void note(String s) { steps.add(s.length() > 120 ? s.substring(0, 120) : s); if (steps.size() > 25) steps.remove(0); }
+    private void stuck() {
+        android.content.pm.PackageInfo w = WebView.getCurrentWebViewPackage();
+        String t = "AirLift " + BuildConfig.VERSION_NAME + " · Android " + Build.VERSION.RELEASE + " · WebView " + (w == null ? "?" : w.versionName)
+                + "\n" + String.join("\n", steps);
+        if (box != null) box.dismiss();
+        box = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert).setTitle("Connexion bloquée ?")
+                .setMessage("Les captures d'écran sont interdites ici pour protéger ton mot de passe. Copie plutôt ces étapes : elles ne contiennent ni e-mail ni mot de passe.\n\n" + t)
+                .setPositiveButton("Copier", (x, i) -> getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("AirLift", t)))
+                .setNeutralButton("Recharger la page", (x, i) -> load())
+                .setNegativeButton("Fermer", null).show();
     }
 
     private static boolean garmin(Uri u) {
@@ -119,6 +212,8 @@ public class GarminLoginActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        web.removeCallbacks(slow);
+        if (box != null) box.dismiss();
         CookieManager.getInstance().removeAllCookies(null);
         CookieManager.getInstance().flush();
         WebStorage.getInstance().deleteOrigin("https://sso.garmin.com");

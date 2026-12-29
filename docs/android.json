@@ -1,6 +1,6 @@
 {
- "versionCode": 3,
- "versionName": "1.25.0",
- "notes": "Running : bouton « Analyser ma sortie ». Le téléphone récupère la séance chez Garmin, reconnaît un 4x4 ou un footing, ajoute la météo, compare avec les autres sorties et affiche le rapport dans l'appli, avec export PDF. L'accès à Garmin est chiffré dans le téléphone et protégé par l'empreinte ou le code.",
+ "versionCode": 4,
+ "versionName": "1.25.1",
+ "notes": "Connexion à Garmin : les messages de Garmin (mot de passe refusé, code expiré, trop d'essais) s'affichent, avec un bouton « Bloqué ? » et un bouton « Fermer ». Analyse : chaque sortie est reconnue à son identifiant unique, elle n'est jamais comptée deux fois, même enregistrée par deux appareils ; plusieurs sorties le même jour restent séparées.",
  "apk": "https://github.com/Str9ke/airlift/releases/latest/download/airlift.apk"
 }

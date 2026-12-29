@@ -524,6 +524,25 @@ def judge_block(st, ref, ctx, easy):
 
 # ================================================================ séances
 
+def drop_twins(acts):
+    """Même sortie enregistrée deux fois (montre + téléphone, import) : les horaires se recouvrent. On garde la plus complète."""
+    span = lambda x: x["s"]["ts"][-1] - x["s"]["ts"][0]
+    with_hr = lambda x: 1 if sum(1 for h in x["s"]["hr"] if h) >= len(x["s"]["ts"]) / 2 else 0
+    out = []
+    for x in acts:
+        i = next((i for i, y in enumerate(out) if min(x["s"]["ts"][-1], y["s"]["ts"][-1]) - max(x["s"]["ts"][0], y["s"]["ts"][0])
+                  > 0.5 * min(span(x), span(y))), None)
+        if i is None:
+            out.append(x)
+            continue
+        y = out[i]
+        k, d = (x, y) if (with_hr(x) - with_hr(y) or span(x) - span(y)) > 0 else (y, x)
+        k["ids"] = k["ids"] + d["ids"]
+        out[i] = k
+    out.sort(key=lambda x: x["s"]["ts"][0])
+    return out
+
+
 def load_runs():
     acts = []
     for f in os.listdir(RUNS):
@@ -532,8 +551,9 @@ def load_runs():
         s = stream_of(raw)
         if not s or len(s["ts"]) < 10:
             continue
-        acts.append({"a": a, "s": s, "laps": (raw.get("splits") or {}).get("lapDTOs") or []})
+        acts.append({"a": a, "s": s, "laps": (raw.get("splits") or {}).get("lapDTOs") or [], "ids": [str(a["activityId"])]})
     acts.sort(key=lambda x: x["s"]["ts"][0])
+    acts = drop_twins(acts)
     # même séance : même jour, moins de 25 min entre la fin de l'une et le début de la suivante
     groups = []
     for x in acts:
@@ -652,7 +672,7 @@ def analyse_session(group, ctx):
             vo2s = [v]
     sess = {
         "id": str(a0["activityId"]), "date": day, "time": a0["startTimeLocal"][11:16], "name": (a0.get("activityName") or "").encode("utf-8", "replace").decode("utf-8"),
-        "place": a0.get("locationName"), "kind": kind, "label": label, "parts": len(group),
+        "place": a0.get("locationName"), "kind": kind, "label": label, "parts": len(group), "ids": [i for x in group for i in x["ids"]],
         "dist": whole["dist"], "dur": whole["dur"], "v": whole["v"], "gap": whole["gap"], "hr": whole["hr"], "hrMax": whole["hrMax"],
         "gain": whole["gain"], "loss": whole["loss"], "gainKm": r1(gain_km, 1), "pw": whole["pw"], "cad": whole["cad"],
         "t85": whole["t85"], "t90": whole["t90"], "rhr": rhr, "easy": r1(easy * 3.6, 2),

@@ -247,10 +247,22 @@ function judgeBlock(st, ref, ctx, easy, s) {
 
 // ---------------------------------------------------------------- séances
 export const RUN_TYPES = ['running', 'trail_running', 'treadmill_running', 'track_running'];
+const spanOf = x => x.s.ts.at(-1) - x.s.ts[0], withHr = x => x.s.hr.filter(h => h).length >= x.s.ts.length / 2 ? 1 : 0;
+/** Même sortie enregistrée deux fois (montre + téléphone, import) : les horaires se recouvrent. On garde la plus complète. */
+function dropTwins(acts) {
+  const out = [];
+  for (const x of acts) {
+    const i = out.findIndex(y => Math.min(x.s.ts.at(-1), y.s.ts.at(-1)) - Math.max(x.s.ts[0], y.s.ts[0]) > 0.5 * Math.min(spanOf(x), spanOf(y)));
+    if (i < 0) { out.push(x); continue; }
+    const y = out[i], better = withHr(x) - withHr(y) || spanOf(x) - spanOf(y), [k, d] = better > 0 ? [x, y] : [y, x];
+    k.ids = [...k.ids, ...d.ids]; out[i] = k;
+  }
+  return out.sort((x, y) => x.s.ts[0] - y.s.ts[0]);
+}
 /** Activités brutes -> groupes (même jour, moins de 25 min entre deux enregistrements = une seule séance). */
 export function groupRuns(raws) {
-  const acts = raws.map(raw => ({ a: raw.summary, s: streamOf(raw), laps: raw.splits?.lapDTOs || [] })).filter(x => x.s && x.s.ts.length >= 10)
-    .sort((x, y) => x.s.ts[0] - y.s.ts[0]);
+  const acts = dropTwins(raws.map(raw => ({ a: raw.summary, s: streamOf(raw), laps: raw.splits?.lapDTOs || [], ids: [String(raw.summary.activityId)] })).filter(x => x.s && x.s.ts.length >= 10)
+    .sort((x, y) => x.s.ts[0] - y.s.ts[0]));
   const groups = [];
   for (const x of acts) {
     const prev = groups.at(-1)?.at(-1);
@@ -328,7 +340,7 @@ export function analyseSession(group, ctx) {
   if (!vo2s.length && ['threshold', 'tempo', 'steady'].includes(kind) && bw[1200]) { const v = vo2From(bw[1200].gap, bw[1200].hr, rhr, hrmax); if (v) vo2s = [v]; }
   const best = {}; for (const w in bw) if (bw[w]) best[w] = bw[w];
   const sess = {
-    id: String(a0.activityId), date: day, time: a0.startTimeLocal.slice(11, 16), name: a0.activityName || '', place: a0.locationName ?? null, kind, label, parts: group.length,
+    id: String(a0.activityId), date: day, time: a0.startTimeLocal.slice(11, 16), name: a0.activityName || '', place: a0.locationName ?? null, kind, label, parts: group.length, ids: group.flatMap(x => x.ids),
     dist: whole.dist, dur: whole.dur, v: whole.v, gap: whole.gap, hr: whole.hr, hrMax: whole.hrMax, gain: whole.gain, loss: whole.loss, gainKm: r1(gainKm, 1), pw: whole.pw, cad: whole.cad,
     t85: whole.t85, t90: whole.t90, rhr, easy: r1(easy * 3.6, 2), teAer: r1(a0.aerobicTrainingEffect), teAn: r1(a0.anaerobicTrainingEffect), garminVo2: a0.vO2MaxValue ?? null,
     load: r1(sum(group.map(x => x.a.activityTrainingLoad || 0)), 0), v150: speedAtHr(s, 150), vo2: vo2s.length ? r1(median(vo2s), 1) : null, best, planned, blocks: bst, notes,

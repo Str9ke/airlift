@@ -196,28 +196,37 @@ function fail(e, h, rerender) {
   if (e.message === 'RELIER') return linkSheet(h, rerender, true);
   infoSheet(h, 'L\'analyse n\'a pas abouti', `<p>${esc(navigator.onLine === false ? 'Pas de connexion internet.' : e.message)}</p><p class="sub">Ton historique n'a pas été modifié.</p>`);
 }
+/** Garde le résultat d'une recherche ; sans nouveauté, rien n'est réécrit. */
+async function keep(r) {
+  ignored = r.ignored; try { localStorage.setItem('airlift.runskip', JSON.stringify(ignored)); } catch (e) { /* */ }
+  if (r.data === data && JSON.stringify(r.meteo) === JSON.stringify(meteo)) return;
+  data = r.data; meteo = r.meteo; await toCache(data); await toCache({ v: 1, s: meteo }, MKEY); deposit();
+}
 /** Une recherche ; true si une séance a été ajoutée (son rapport s'ouvre). */
 async function search(h, rerender, found = null) {
   const r = found || await garmin.analyse(data, meteo, say, ignored);
-  ignored = r.ignored; try { localStorage.setItem('airlift.runskip', JSON.stringify(ignored)); } catch (e) { /* */ }
-  const changed = r.added.length || JSON.stringify(r.meteo) !== JSON.stringify(meteo);
-  if (changed) { data = r.data; meteo = r.meteo; await toCache(data); await toCache({ v: 1, s: meteo }, MKEY); deposit(); }
+  await keep(r);
   if (r.added.length) { say(''); rerender(); const x = data.sessions.filter(s => r.added.includes(s.id)).at(-1); hasReport(x) ? openReport(x.id, h) : openSession(x.id, h); return true; }
   nothing(h, rerender, r.last);
   return false;
 }
-/** Rien de nouveau : la montre n'a sans doute pas fini d'envoyer. On recherche tant que la fenêtre est ouverte. */
+/** Rien de nouveau : sortie déjà analysée, ou pas encore envoyée par la montre. On recherche tant que la fenêtre est ouverte. */
 function nothing(h, rerender, last) {
   let n = 0, live = true, t = null;
-  const sh = infoSheet(h, 'Ta sortie n\'est pas encore chez Garmin', `<p>${last ? `La dernière que Garmin connaît : ${sdate(last.startTimeLocal.slice(0, 10))} à ${esc(last.startTimeLocal.slice(11, 16))}. Elle est déjà analysée.` : ''}</p>
-    <p>Ta montre l'envoie par l'application Garmin Connect, Bluetooth allumé. Ouvre-la si l'envoi tarde.</p><p class="sub" data-st>Je cherche à nouveau toutes les 20 secondes.</p>`, 'Ouvrir Garmin Connect', () => garmin.openGarminApp(), () => { live = false; clearTimeout(t); });
+  const day = last?.startTimeLocal.slice(0, 10), at = last ? esc(last.startTimeLocal.slice(11, 16)) : '', now = new Date(), today = day === new Date(now - now.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
+  const x = last && data.sessions.find(s => garmin.idsOf(s).includes(String(last.activityId)));
+  const sh = infoSheet(h, today ? 'Ta sortie est déjà analysée' : 'Ta sortie n\'est pas encore chez Garmin', `<p>${!last ? '' : today ? `Celle d'aujourd'hui à ${at} est enregistrée. Relancer l'analyse ne la compte pas une deuxième fois.` : `La dernière que Garmin connaît : ${sdate(day)} à ${at}. Elle est déjà analysée.`}</p>
+    <p>${today ? 'Tu viens d\'en faire une autre ? Elle' : 'Ta montre l\'envoie par l\'application Garmin Connect, Bluetooth allumé. Elle'} arrive en général en une ou deux minutes. Ouvre Garmin Connect si l'envoi tarde.</p><p class="sub" data-st>Je cherche à nouveau toutes les 20 secondes.</p>${x ? '<button class="btn block" data-rep style="margin-top:10px">Voir le rapport de cette sortie</button>' : ''}`, 'Ouvrir Garmin Connect', () => garmin.openGarminApp(), () => { live = false; clearTimeout(t); });
+  const b = $('[data-rep]', sh); if (b) b.onclick = () => { live = false; clearTimeout(t); sh.close(); hasReport(x) ? openReport(x.id, h) : openSession(x.id, h); };
   const on = () => live && sh.isConnected; // le bouton retour d'Android ferme la fenêtre sans prévenir
   const again = async () => {
     if (!on()) return;
     if (++n > 15) { $('[data-st]', sh).textContent = 'Toujours rien après 5 minutes. Relance l\'analyse quand Garmin Connect affiche ta séance.'; return; }
     try {
       const r = await garmin.analyse(data, meteo, () => {}, ignored);
-      if (r.added.length && on()) { sh.close(); return void await search(h, rerender, r); }
+      if (!on()) return;
+      if (r.added.length) { sh.close(); return void await search(h, rerender, r); }
+      await keep(r);
     } catch (e) { if (on()) { sh.close(); fail(e, h, rerender); } return; }
     t = setTimeout(again, 20000);
   };

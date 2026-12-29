@@ -11,8 +11,8 @@ android {
         applicationId 'app.airlift'
         minSdk 26
         targetSdk 34
-        versionCode 3
-        versionName '1.25.0'
+        versionCode 4
+        versionName '1.25.1'
         buildConfigField 'String', 'WEB_URL', '"https://str9ke.github.io/airlift/"'
         buildConfigField 'String', 'GARMIN_SSO', '"https://sso.garmin.com/mobile/sso/fr_FR/sign-in"'
         buildConfigField 'String', 'GARMIN_AUTH', '"https://diauth.garmin.com/di-oauth2-service/oauth/token"'

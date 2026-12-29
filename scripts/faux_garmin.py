@@ -20,6 +20,9 @@ LOGIN = """<!doctype html><meta name=viewport content="width=device-width,initia
 <h1>Connexion (faux Garmin)</h1><input placeholder="E-mail"><p><input type=password placeholder="Mot de passe"></p>
 <p><button id=a onclick="location.href='%(s)s?ticket=%(t)s'">Par adresse</button></p>
 <p><button id=b onclick="GMNEventHandler.handleEvent(JSON.stringify({eventType:'LOGIN_SUCCESS',data:{serviceTicket:'%(t)s',serviceUrl:'%(s)s'}}))">Par message</button></p>
+<p><button id=m onclick="GMNEventHandler.handleEvent(JSON.stringify({eventType:'COMMUNICATION',flowName:'AUTHENTICATION',data:{communication:{type:'ERROR',message:'Mot de passe <b>refuse</b>.',confirmationText:'OK'}}}))">Erreur</button>
+<button id=l onclick="fetch('/limite').then(()=>document.getElementById('m').click())">Trop d'essais</button>
+<button id=x onclick="GMNEventHandler.handleEvent(JSON.stringify({eventType:'SESSION_EXPIRED',flowName:'MFA',logMessage:'MfaEnterCode.handleSubmit()'}))">Page expirée</button></p>
 <p><a id=c href="https://example.com/">Autre site</a></p><form id=f method=post action="http://127.0.0.1:8123/piege"><button>Formulaire ailleurs</button></form>"""
 
 
@@ -56,6 +59,8 @@ class H(BaseHTTPRequestHandler):
             if "fail" in q: S["fail"] = int(q["fail"])
             if "life" in q: S["life"] = int(q["life"])
             return self.out(200, {"hide": sorted(S["hide"]), "fail": S["fail"], "life": S["life"]})
+        if p == "/limite":
+            return self.out(429)
         if p == "/sso":
             S["ticket"] = "ST-" + secrets.token_hex(12)
             return self.out(200, LOGIN % {"s": SERVICE, "t": S["ticket"]}, "text/html; charset=utf-8")

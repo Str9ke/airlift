@@ -31,13 +31,20 @@ const soft = p => p.catch(() => null);
 const dayOf = a => a.startTimeLocal.slice(0, 10);
 const recentRuns = async () => (await get('activitylist-service/activities/search/activities?start=0&limit=30')).filter(a => RUN_TYPES.includes(a.activityType?.typeKey));
 
-/** Jours dont l'analyse est absente ou incomplète (nombre d'enregistrements différent). */
+/** Identifiants Garmin déjà comptés dans une séance. */
+export const idsOf = s => (s.ids || [s.id]).map(String);
+/**
+ * Jours où Garmin a un enregistrement jamais compté. La comparaison se fait sur l'identifiant unique de chaque
+ * enregistrement : relancer l'analyse ne recompte rien, deux sorties du même jour restent deux séances.
+ */
 export function missingDays(data, runs, ignored = []) {
-  const known = {}; for (const s of data.sessions) known[s.date] = (known[s.date] || 0) + (s.parts || 1);
-  const seen = {}; for (const a of runs) if (!ignored.includes(String(a.activityId))) (seen[dayOf(a)] ||= []).push(a);
+  const known = new Set(ignored.map(String)), loose = {}, dates = new Set(data.sessions.map(s => s.date));
+  for (const s of data.sessions) { for (const id of idsOf(s)) known.add(id); if (!s.ids && s.parts > 1) loose[s.date] = (loose[s.date] || 0) + s.parts - 1; } // ancien format : seul le nombre était noté
+  const seen = {}, fresh = {};
+  for (const a of runs) { const d = dayOf(a); (seen[d] ||= []).push(a); if (!known.has(String(a.activityId))) fresh[d] = (fresh[d] || 0) + 1; }
   // la page de 30 activités peut couper le jour le plus ancien : il n'est jugé que s'il est absent
   const old = Object.keys(seen).sort()[0];
-  return Object.keys(seen).filter(d => d === old ? !known[d] : seen[d].length > (known[d] || 0)).sort();
+  return Object.keys(fresh).filter(d => d === old ? !dates.has(d) : fresh[d] > (loose[d] || 0)).sort();
 }
 
 async function raw(a) {
@@ -74,9 +81,9 @@ export async function analyse(data, meteo, say = () => {}, ignored = []) {
   const raws = []; for (const a of todo) raws.push(await raw(a));
   const rhr = {}; for (const d of days) { const v = await restingHr(d, todo[0].ownerDisplayName); if (v) rhr[d] = v; }
   say('Analyse…');
-  const r = integrate(data, raws, rhr), before = new Set(data.sessions.map(s => s.id));
+  const r = integrate(data, raws, rhr), before = new Map(data.sessions.map(s => [s.id, s.parts || 1])), now = new Map(r.data.sessions.map(s => [s.id, s.parts]));
   say('Météo et vent…'); await addMeteo(meteo, r.data, raws);
   // enregistrement vide ou illisible : on ne le redemande pas à chaque appui
-  const used = new Set(groupRuns(raws).flat().map(x => String(x.a.activityId)));
-  return { data: r.data, meteo, added: r.added.filter(id => !before.has(id)), last: runs[0], ignored: [...ignored, ...todo.map(a => String(a.activityId)).filter(id => !used.has(id))].slice(-40) };
+  const used = new Set(groupRuns(raws).flat().flatMap(x => x.ids));
+  return { data: r.data, meteo, added: r.added.filter(id => before.get(id) !== now.get(id)), last: runs[0], ignored: [...ignored, ...todo.map(a => String(a.activityId)).filter(id => !used.has(id))].slice(-40) };
 }
