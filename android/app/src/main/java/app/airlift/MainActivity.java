@@ -3,14 +3,20 @@ package app.airlift;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.KeyguardManager;
 import android.content.ContentValues;
 import android.content.Intent;
+import android.hardware.biometrics.BiometricManager;
+import android.hardware.biometrics.BiometricPrompt;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.CancellationSignal;
 import android.os.Environment;
+import android.print.PrintAttributes;
+import android.print.PrintManager;
 import android.provider.MediaStore;
 import android.provider.Settings;
 import android.webkit.JavascriptInterface;
@@ -37,6 +43,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Coquille Android d'AirLift : l'interface est servie depuis GitHub Pages et mise en cache
@@ -44,8 +52,13 @@ import java.util.Map;
  * L'APK lui-même vérifie android.json et propose sa mise à jour.
  */
 public class MainActivity extends Activity {
-    private static final int FILE_REQ = 42;
-    private WebView web;
+    private static final int FILE_REQ = 42, LOGIN_REQ = 43, CONFIRM_REQ = 44;
+    private WebView web, printWeb;
+    private GarminAccess garmin;
+    private final ExecutorService io = Executors.newFixedThreadPool(3);
+    private int loginCall, confirmCall;
+    /** Vrai quand la page affichée est bien AirLift : seule elle peut utiliser l'accès Garmin. */
+    private volatile boolean trusted = false;
     private ValueCallback<Uri[]> fileCallback;
     /** Vrai quand le tout premier chargement a échoué faute de réseau : on sert alors la copie embarquée. */
     private volatile boolean forceLocal = false;
@@ -54,6 +67,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        garmin = new GarminAccess(this);
         web = new WebView(this);
         web.setBackgroundColor(0xFF0B1220);
         setContentView(web);
@@ -66,6 +80,9 @@ public class MainActivity extends Activity {
         s.setTextZoom(100);
         web.addJavascriptInterface(new Bridge(), "AirLiftNative");
         web.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageStarted(WebView v, String url, android.graphics.Bitmap i) { trusted = url.startsWith(BuildConfig.WEB_URL); }
+
             @Override
             public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
                 Uri u = req.getUrl();
@@ -124,6 +141,12 @@ public class MainActivity extends Activity {
             fileCallback.onReceiveValue(r);
             fileCallback = null;
         }
+        if (req == LOGIN_REQ) {
+            String t = res == RESULT_OK && data != null ? data.getStringExtra(GarminLoginActivity.TICKET) : null;
+            if (t == null) reply(loginCall, false, "ANNULE");
+            else work(loginCall, () -> { garmin.exchange(t); return ""; });
+        }
+        if (req == CONFIRM_REQ) { if (res == RESULT_OK) work(confirmCall, () -> { garmin.unlock(); return ""; }); else reply(confirmCall, false, "ANNULE"); }
         super.onActivityResult(req, res, data);
     }
 
@@ -219,10 +242,90 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public String garminState() { return "{\"secure\":" + garmin.secure() + ",\"linked\":" + garmin.linked() + "}"; }
+
+        @JavascriptInterface
+        public void garminLink(int id) {
+            if (!trusted) return;
+            runOnUiThread(() -> { loginCall = id; startActivityForResult(new Intent(MainActivity.this, GarminLoginActivity.class), LOGIN_REQ); });
+        }
+
+        @JavascriptInterface
+        public void garminUnlock(int id) { if (trusted) runOnUiThread(() -> confirm(id)); }
+
+        @JavascriptInterface
+        public void garminGet(int id, String path) { if (trusted) work(id, () -> garmin.get(path)); }
+
+        @JavascriptInterface
+        public void garminUnlink() { if (trusted) garmin.unlink(); }
+
+        @JavascriptInterface
+        public void openGarminConnect() {
+            runOnUiThread(() -> {
+                Intent i = getPackageManager().getLaunchIntentForPackage("com.garmin.android.apps.connectmobile");
+                if (i != null) startActivity(i); else Toast.makeText(MainActivity.this, "Garmin Connect n'est pas installé", Toast.LENGTH_SHORT).show();
+            });
+        }
+
+        @JavascriptInterface
+        public void printReport(String title, String html) { runOnUiThread(() -> print(title, html)); }
+
+        @JavascriptInterface
         public String appVersion() { return BuildConfig.VERSION_NAME; }
 
         @JavascriptInterface
         public void checkApkUpdate() { MainActivity.this.checkApkUpdate(true); }
+    }
+
+    // ------------------------------------------------------------------ accès Garmin (voir GarminAccess)
+    private interface Job { String run() throws Exception; }
+
+    private void work(int id, Job j) {
+        io.execute(() -> {
+            try { reply(id, true, j.run()); } catch (Exception e) { reply(id, false, e.getMessage() == null ? "Erreur inattendue." : e.getMessage()); }
+        });
+    }
+    private void reply(int id, boolean ok, String body) {
+        runOnUiThread(() -> { if (trusted) web.evaluateJavascript("window.airliftGarmin&&window.airliftGarmin(" + id + "," + ok + "," + JSONObject.quote(body) + ")", null); });
+    }
+
+    /** Empreinte ou code du téléphone, puis ouverture du coffre. */
+    private void confirm(int id) {
+        if (garmin.open()) { reply(id, true, ""); return; }
+        String title = "Accès à Garmin", why = "Confirme que c'est toi pour lire ta séance";
+        if (Build.VERSION.SDK_INT < 29) {
+            Intent i = getSystemService(KeyguardManager.class).createConfirmDeviceCredentialIntent(title, why);
+            if (i == null) { reply(id, false, "Active d'abord un verrouillage d'écran."); return; }
+            confirmCall = id;
+            startActivityForResult(i, CONFIRM_REQ);
+            return;
+        }
+        BiometricPrompt.Builder b = new BiometricPrompt.Builder(this).setTitle(title).setSubtitle(why);
+        if (Build.VERSION.SDK_INT >= 30) b.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG | BiometricManager.Authenticators.DEVICE_CREDENTIAL);
+        else b.setDeviceCredentialAllowed(true);
+        b.build().authenticate(new CancellationSignal(), getMainExecutor(), new BiometricPrompt.AuthenticationCallback() {
+            @Override
+            public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult r) { work(id, () -> { garmin.unlock(); return ""; }); }
+
+            @Override
+            public void onAuthenticationError(int code, CharSequence msg) {
+                boolean cancel = code == BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED || code == BiometricPrompt.BIOMETRIC_ERROR_CANCELED;
+                reply(id, false, cancel ? "ANNULE" : String.valueOf(msg));
+            }
+        });
+    }
+
+    // ------------------------------------------------------------------ rapport en PDF (dialogue d'impression Android)
+    private void print(String title, String html) {
+        printWeb = new WebView(this); // gardé en champ : Android le lit pendant toute la durée du dialogue
+        printWeb.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageFinished(WebView v, String url) {
+                getSystemService(PrintManager.class).print(title, v.createPrintDocumentAdapter(title),
+                        new PrintAttributes.Builder().setMediaSize(PrintAttributes.MediaSize.ISO_A4).setMinMargins(PrintAttributes.Margins.NO_MARGINS).build());
+            }
+        });
+        printWeb.loadDataWithBaseURL(null, html, "text/html", "utf-8", null);
     }
 
     private static String readAll(InputStream in) throws Exception {

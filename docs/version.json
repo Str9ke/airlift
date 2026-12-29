@@ -1,4 +1,4 @@
 {
- "version": "1.24.0",
- "notes": "Running : détection automatique des passages où la ceinture cardio se trompe ; ils sont signalés dans la séance et exclus des calculs (cardio moyen, temps par intensité, VO2max estimée, vitesse à 150 bpm)"
+ "version": "1.25.0",
+ "notes": "Running : bouton « Analyser ma sortie ». Le téléphone récupère la séance chez Garmin, reconnaît un 4x4 ou un footing, ajoute la météo, compare avec les autres sorties et affiche le rapport dans l'appli, avec export PDF. L'accès à Garmin est chiffré dans le téléphone et protégé par l'empreinte ou le code."
 }

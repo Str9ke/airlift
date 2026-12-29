@@ -11,9 +11,12 @@ android {
         applicationId 'app.airlift'
         minSdk 26
         targetSdk 34
-        versionCode 2
-        versionName '1.1.0'
+        versionCode 3
+        versionName '1.25.0'
         buildConfigField 'String', 'WEB_URL', '"https://str9ke.github.io/airlift/"'
+        buildConfigField 'String', 'GARMIN_SSO', '"https://sso.garmin.com/mobile/sso/fr_FR/sign-in"'
+        buildConfigField 'String', 'GARMIN_AUTH', '"https://diauth.garmin.com/di-oauth2-service/oauth/token"'
+        buildConfigField 'String', 'GARMIN_API', '"https://connectapi.garmin.com/"'
     }
     buildFeatures { buildConfig true }
     signingConfigs {
@@ -27,6 +30,16 @@ android {
         }
     }
     buildTypes {
+        // -Pessai : version de test (faux serveur Garmin local, scripts/faux_garmin.py) ; n'existe jamais dans l'APK publié
+        debug {
+            applicationIdSuffix '.essai'
+            if (project.hasProperty('essai')) {
+                buildConfigField 'String', 'WEB_URL', '"http://localhost:8123/airlift/"'
+                buildConfigField 'String', 'GARMIN_SSO', '"http://localhost:8123/sso"'
+                buildConfigField 'String', 'GARMIN_AUTH', '"http://localhost:8123/token"'
+                buildConfigField 'String', 'GARMIN_API', '"http://localhost:8123/api/"'
+            }
+        }
         release { minifyEnabled false; signingConfig signingConfigs.release }
     }
     // Copie embarquée de l'interface (docs/ → assets/www) : l'app démarre même hors ligne au tout premier lancement.

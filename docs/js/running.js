@@ -1,8 +1,11 @@
-// Onglet Running : analyse des sorties de course (fichier running.json préparé sur le PC
-// par scripts/garmin_running.py depuis le compte Garmin, déposé dans le dépôt privé de sauvegarde).
+// Onglet Running : analyse des sorties de course. running.json vient du PC (scripts/garmin_running.py) ou du
+// téléphone (bouton « Analyser ma sortie », garmin.js) ; meteo.json : météo et vent de chaque séance.
+// Les deux sont chiffrés dans le dépôt privé de sauvegarde et gardés en cache pour l'usage hors ligne.
 import { fmt } from './calc.js';
 import { lineChart, fdate } from './charts.js';
 import * as sync from './sync.js';
+import * as garmin from './garmin.js';
+import { rapport, hasReport, printable, CSS as RCSS } from './rapport.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -10,24 +13,31 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const NS = 'http://www.w3.org/2000/svg';
 const sv = (tag, attrs = {}, parent) => { const n = document.createElementNS(NS, tag); for (const k in attrs) n.setAttribute(k, attrs[k]); if (parent) parent.appendChild(n); return n; };
 
-let data = null, state = 'init', errMsg = '';
+let data = null, meteo = {}, state = 'init', errMsg = '';
 const run = { filter: 'all', metric: 'gap', bar: 'gap', limit: 25 };
 try { Object.assign(run, JSON.parse(localStorage.getItem('airlift.run') || '{}')); } catch (e) { /* */ }
 const saveRun = () => { try { localStorage.setItem('airlift.run', JSON.stringify({ filter: run.filter, metric: run.metric })); } catch (e) { /* */ } };
 
 // ---------------------------------------------------------------- données (cache local + dépôt privé)
-const CACHE = 'airlift-running', KEY = 'running.json';
-async function fromCache() { try { const r = await (await caches.open(CACHE)).match(KEY); return r ? await r.json() : null; } catch (e) { return null; } }
-async function toCache(d) { try { await (await caches.open(CACHE)).put(KEY, new Response(JSON.stringify(d), { headers: { 'Content-Type': 'application/json' } })); } catch (e) { /* */ } }
-async function load(rerender, force = false) {
-  if (state === 'busy') return;
+const CACHE = 'airlift-running', KEY = 'running.json', MKEY = 'meteo.json';
+/** Dépose l'analyse du téléphone dans la sauvegarde en ligne (chiffrée). Un échec est rattrapé à la prochaine ouverture. */
+const deposit = async () => { try { await sync.pushFile(KEY, data, 'Running (téléphone)'); await sync.pushFile(MKEY, { v: 1, s: meteo }, 'Météo'); } catch (e) { /* hors ligne : gardé en cache */ } };
+async function fromCache(k = KEY) { try { const r = await (await caches.open(CACHE)).match(k); return r ? await r.json() : null; } catch (e) { return null; } }
+async function toCache(d, k = KEY) { try { await (await caches.open(CACHE)).put(k, new Response(JSON.stringify(d), { headers: { 'Content-Type': 'application/json' } })); } catch (e) { /* */ } }
+let loading = null;
+const load = (rerender, force) => loading ||= doLoad(rerender, force).finally(() => { loading = null; });
+async function doLoad(rerender, force = false) {
   state = 'busy';
-  if (!data) data = await fromCache();
+  if (!data) { data = await fromCache(); meteo = (await fromCache(MKEY))?.s || {}; }
   if (data && !force) rerender();
   try {
     const d = await sync.pullFile(KEY);
-    if (d) { data = d; await toCache(d); errMsg = ''; }
+    // le plus récent gagne : une analyse faite ici et pas encore déposée n'est jamais écrasée
+    if (d && data && d.generated < data.generated) deposit();
+    else if (d) { data = d; await toCache(d); errMsg = ''; }
     else if (!data) errMsg = sync.enabled() ? 'Aucune analyse dans la sauvegarde en ligne : lance « Running Garmin » sur le PC.' : 'Sauvegarde en ligne non configurée (Réglages) : impossible de lire l\'analyse préparée par le PC.';
+    const m = await sync.pullFile(MKEY);
+    if (m?.s) { for (const k in m.s) if (!((meteo[k]?.n || 0) > (m.s[k].n || 0))) meteo[k] = m.s[k]; await toCache({ v: 1, s: meteo }, MKEY); }
   } catch (e) { errMsg = data ? '' : 'Lecture impossible : ' + e.message; }
   state = 'ok';
   rerender();
@@ -81,6 +91,7 @@ export function renderRunning(v, h) {
   v.innerHTML = `
     <div class="run-head"><div><h2 style="margin:10px 0 0">🏃 Course à pied</h2><div class="sub">${D.sessions.length} séances · analyse du ${esc(fdt(D.generated))}</div></div>
       <button class="btn sm" id="r-refresh">${state === 'busy' ? '…' : '↻ Actualiser'}</button></div>
+    ${goCard(ss)}
     <div class="kpis run-kpis">
       <div class="kpi"><b>${D.summary.garminVo2Now ?? '–'}</b><span>VO2max montre<br><small>pic ${D.summary.garminVo2Peak ?? '–'}</small></span></div>
       <div class="kpi"><b>${kmh(vo2now)}</b><span>VO2max estimée<br><small>pic ${kmh(vo2peak)} · contrôle</small></span></div>
@@ -133,6 +144,7 @@ export function renderRunning(v, h) {
   $$('#r-filter .chip', v).forEach(b => b.onclick = () => { run.filter = b.dataset.f; run.limit = 25; saveRun(); $$('#r-filter .chip', v).forEach(x => x.classList.toggle('on', x === b)); list(); });
   $$('#r-metric button', v).forEach(b => b.onclick = () => { run.metric = b.dataset.m; saveRun(); rerender(); });
   $$('.run-4, .run-best, tr[data-sid], .cmp tr[data-sid]', v).forEach(b => b.onclick = () => openSession(b.dataset.sid, h));
+  bindGo(v, h, rerender);
   $('#r-refresh', v).onclick = () => { load(rerender, true); h.toast('Lecture de la dernière analyse…'); };
 
   const drawBars = () => {
@@ -148,6 +160,90 @@ export function renderRunning(v, h) {
   $$('#r-cvo2 .scatter', v).forEach(c => { c.setAttribute('r', 3.2); c.style.fill = 'var(--series-2)'; c.style.opacity = 1; });
   lineChart($('#r-c150', v), { points: D.sessions.filter(x => x.v150 && !['trail', 'walk', 'short'].includes(x.kind)).map(x => ({ date: x.date, y: x.v150, label: esc(x.label) })), unit: 'km/h', decimals: 1, height: 160, area: false, aria: 'vitesse à 150 bpm' });
   lineChart($('#r-crhr', v), { points: A.rhr.map(([d, y]) => ({ date: d, y })), unit: 'bpm', decimals: 0, height: 140, area: false, aria: 'FC de repos' });
+}
+
+// ---------------------------------------------------------------- analyser depuis le téléphone
+let going = '', ignored = [];
+try { ignored = JSON.parse(localStorage.getItem('airlift.runskip') || '[]'); } catch (e) { /* */ }
+function goCard(ss) {
+  const r = ss.find(hasReport), st = garmin.state();
+  return `<div class="card run-go"><button class="btn primary block" id="r-go" ${going ? 'disabled' : ''}>${going ? esc(going) : 'Analyser ma sortie'}</button>
+    ${r ? `<button class="btn block" id="r-last">Dernier rapport : ${esc(r.kind.startsWith('4x4') ? '4x4' : 'footing')} du ${sdate(r.date)}</button>` : ''}
+    <div class="sub">${st.linked ? 'Compte Garmin relié, accès protégé par ton empreinte ou ton code. <button class="lnk" id="r-acc">Gérer</button>' : 'Lit ta séance chez Garmin, la compare aux autres et ouvre le rapport.'}</div></div>`;
+}
+function bindGo(v, h, rerender) {
+  const g = $('#r-go', v), l = $('#r-last', v), a = $('#r-acc', v);
+  if (g) g.onclick = () => go(h, rerender);
+  if (l) l.onclick = () => openReport(data.sessions.filter(hasReport).at(-1).id, h);
+  if (a) a.onclick = () => accessSheet(h, rerender);
+}
+const say = (t, v = $('#r-go')) => { going = t; if (v) { v.textContent = t || 'Analyser ma sortie'; v.disabled = !!t; } };
+const infoSheet = (h, title, html, btn, fn, onClose) => { const sh = h.sheet(`<h2 style="margin-top:4px">${title}</h2>${html}${btn ? `<button class="btn primary block" data-go style="margin-top:14px">${btn}</button>` : ''}<button class="btn block" data-close style="margin-top:8px">Fermer</button>`, { onClose }); const b = $('[data-go]', sh); if (b) b.onclick = () => fn(sh); return sh; };
+
+async function go(h, rerender) {
+  const st = garmin.state();
+  if (st.mode === 'web') return infoSheet(h, 'À lancer depuis l\'appli Android', '<p>Ce bouton lit ton compte Garmin avec un accès gardé dans ton téléphone. Dans un navigateur, tu peux consulter les rapports déjà faits.</p>');
+  if (st.mode === 'old') return infoSheet(h, 'Mets l\'appli à jour', '<p>L\'analyse depuis le téléphone demande la nouvelle version de l\'application Android.</p>', 'Chercher la mise à jour', sh => { sh.close(); window.AirLiftNative.checkApkUpdate(); });
+  if (!st.secure) return infoSheet(h, 'Verrouille d\'abord ton téléphone', '<p>L\'accès à ton compte Garmin est protégé par ton empreinte ou ton code. Active un verrouillage d\'écran dans les réglages Android, puis reviens ici.</p>');
+  if (!st.linked) return linkSheet(h, rerender);
+  if (!data) return h.toast('Charge d\'abord ton historique : Réglages, sauvegarde en ligne.', 4000);
+  if (going) return;
+  try { say('Lecture de ton historique…'); await loading; say('Confirme que c\'est toi…'); await garmin.unlock(); await search(h, rerender); }
+  catch (e) { fail(e, h, rerender); } finally { say(''); }
+}
+function fail(e, h, rerender) {
+  if (e.message === 'ANNULE') return;
+  if (e.message === 'RELIER') return linkSheet(h, rerender, true);
+  infoSheet(h, 'L\'analyse n\'a pas abouti', `<p>${esc(navigator.onLine === false ? 'Pas de connexion internet.' : e.message)}</p><p class="sub">Ton historique n'a pas été modifié.</p>`);
+}
+/** Une recherche ; true si une séance a été ajoutée (son rapport s'ouvre). */
+async function search(h, rerender, found = null) {
+  const r = found || await garmin.analyse(data, meteo, say, ignored);
+  ignored = r.ignored; try { localStorage.setItem('airlift.runskip', JSON.stringify(ignored)); } catch (e) { /* */ }
+  const changed = r.added.length || JSON.stringify(r.meteo) !== JSON.stringify(meteo);
+  if (changed) { data = r.data; meteo = r.meteo; await toCache(data); await toCache({ v: 1, s: meteo }, MKEY); deposit(); }
+  if (r.added.length) { say(''); rerender(); const x = data.sessions.filter(s => r.added.includes(s.id)).at(-1); hasReport(x) ? openReport(x.id, h) : openSession(x.id, h); return true; }
+  nothing(h, rerender, r.last);
+  return false;
+}
+/** Rien de nouveau : la montre n'a sans doute pas fini d'envoyer. On recherche tant que la fenêtre est ouverte. */
+function nothing(h, rerender, last) {
+  let n = 0, live = true, t = null;
+  const sh = infoSheet(h, 'Ta sortie n\'est pas encore chez Garmin', `<p>${last ? `La dernière que Garmin connaît : ${sdate(last.startTimeLocal.slice(0, 10))} à ${esc(last.startTimeLocal.slice(11, 16))}. Elle est déjà analysée.` : ''}</p>
+    <p>Ta montre l'envoie par l'application Garmin Connect, Bluetooth allumé. Ouvre-la si l'envoi tarde.</p><p class="sub" data-st>Je cherche à nouveau toutes les 20 secondes.</p>`, 'Ouvrir Garmin Connect', () => garmin.openGarminApp(), () => { live = false; clearTimeout(t); });
+  const on = () => live && sh.isConnected; // le bouton retour d'Android ferme la fenêtre sans prévenir
+  const again = async () => {
+    if (!on()) return;
+    if (++n > 15) { $('[data-st]', sh).textContent = 'Toujours rien après 5 minutes. Relance l\'analyse quand Garmin Connect affiche ta séance.'; return; }
+    try {
+      const r = await garmin.analyse(data, meteo, () => {}, ignored);
+      if (r.added.length && on()) { sh.close(); return void await search(h, rerender, r); }
+    } catch (e) { if (on()) { sh.close(); fail(e, h, rerender); } return; }
+    t = setTimeout(again, 20000);
+  };
+  t = setTimeout(again, 20000);
+}
+function linkSheet(h, rerender, lost = false) {
+  infoSheet(h, lost ? 'Reconnecte ton compte Garmin' : 'Relie ton compte Garmin', `${lost ? '<p>L\'accès a expiré ou a été coupé. Il expire après 30 jours sans analyse.</p>' : ''}
+    <ul class="run-sec"><li>Tu te connectes sur la page officielle de Garmin. AirLift ne garde pas ton mot de passe.</li><li>L'accès est chiffré par la zone sécurisée du téléphone et s'ouvre avec ton empreinte ou ton code.</li><li>L'appli ne peut que lire tes séances. Tu peux couper l'accès quand tu veux.</li></ul>`, 'Continuer vers Garmin', async sh => {
+    sh.close();
+    try { await garmin.link(); h.toast('Compte Garmin relié'); rerender(); go(h, rerender); } catch (e) { fail(e, h, rerender); }
+  });
+}
+function accessSheet(h, rerender) {
+  infoSheet(h, 'Accès à ton compte Garmin', '<p>L\'accès est enregistré uniquement dans ce téléphone, chiffré, et s\'ouvre avec ton empreinte ou ton code.</p><p>Téléphone perdu ou volé : change ton mot de passe Garmin depuis un autre appareil.</p>', 'Couper l\'accès sur ce téléphone', sh => { garmin.unlink(); sh.close(); h.toast('Accès supprimé de ce téléphone'); rerender(); });
+}
+const Z2 = 140; // plafond cardio des footings en zone 2
+function openReport(id, h) {
+  const max = Z2, W = Math.min(680, document.documentElement.clientWidth - 32), r = rapport(data, meteo, id, { w: W, max }); if (!r) return openSession(id, h);
+  const sh = h.sheet(`<style>${RCSS}</style><div class="sheet-head"><button class="icon-btn" data-close aria-label="Retour"><svg viewBox="0 0 24 24"><path d="M15 5 8 12l7 7"/></svg></button><h2>Rapport</h2><button class="btn sm" id="rp-pdf">PDF</button></div>${r.html}<div style="height:28px"></div>`, { full: true });
+  $('#rp-pdf', sh).onclick = () => {
+    const doc = printable(rapport(data, meteo, id, { w: 680, max }));
+    if (garmin.canPrint()) return garmin.print('AirLift ' + r.title, doc);
+    if (window.AirLiftNative) return h.toast('Le PDF demande la nouvelle version de l\'application Android.', 3500);
+    const f = document.createElement('iframe'); f.style.cssText = 'position:fixed;width:0;height:0;border:0;visibility:hidden'; f.srcdoc = doc;
+    f.onload = () => { f.contentWindow.focus(); f.contentWindow.print(); setTimeout(() => f.remove(), 60000); }; document.body.append(f);
+  };
 }
 
 function median(a) { a = a.filter(x => x != null).sort((x, y) => x - y); if (!a.length) return null; const m = a.length >> 1; return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2; }
@@ -191,6 +287,7 @@ function openSession(id, h) {
   const bl = x.blocks;
   const sh = h.sheet(`<div class="sheet-head"><button class="icon-btn" data-close aria-label="Retour"><svg viewBox="0 0 24 24"><path d="M15 5 8 12l7 7"/></svg></button><h2>${sdate(x.date)} · ${esc(x.time)}</h2></div>
     <div class="rr-top" style="margin-bottom:8px"><span class="rk ${kindCls(x.kind)}">${esc(x.label)}</span><span class="sub">${esc(x.place || '')}${x.parts > 1 ? ` · ${x.parts} enregistrements réunis` : ''}</span></div>
+    ${hasReport(x) ? '<button class="btn primary block" id="rs-rep" style="margin-bottom:12px">Voir le rapport complet</button>' : ''}
     <div class="kpis run-kpis">
       <div class="kpi"><b>${km(x.dist)}</b><span>km · ${dur(x.dur)}</span></div>
       <div class="kpi"><b>${pace(x.v)}</b><span>/km (${kmh(x.v)} km/h)<br><small>pente corrigée ${pace(x.gap)}</small></span></div>
@@ -211,6 +308,7 @@ function openSession(id, h) {
     ${x.notes.length ? `<div class="card run-notes">${x.notes.map(n => `<p>${esc(n)}</p>`).join('')}</div>` : ''}
     ${bl.length ? `<h2>${is4(x) || x.kind === '4x4try' ? 'Intervalles' : 'Blocs d\'effort'}</h2>${bl.map((b, i) => blockCard(x, b, i, best)).join('')}` : ''}
     <div style="height:20px"></div>`, { full: true });
+  const rep = $('#rs-rep', sh); if (rep) rep.onclick = () => openReport(x.id, h);
   if (x.stream) setTimeout(() => {
     runChart($('#rs-chart', sh), x);
     if ($('#rs-ov1', sh)) { overlayChart($('#rs-ov1', sh), x, 'gap', 'km/h', 1); overlayChart($('#rs-ov2', sh), x, 'hr', 'bpm', 0); }

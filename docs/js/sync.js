@@ -136,6 +136,16 @@ export async function pullFile(path) {
   return open(JSON.parse(b64dec(content)));
 }
 
+/** Dépose un autre fichier du même dépôt privé, chiffré sur le téléphone. false si la sauvegarde en ligne n'est pas prête. */
+export async function pushFile(path, obj, label) {
+  if (!enabled() || !cfg.key) return false;
+  const url = `/repos/${cfg.repo}/contents/${encodeURIComponent(path)}`, content = b64enc(JSON.stringify(await encrypt(JSON.stringify(obj), cfg.key)));
+  for (let k = 0; ; k++) {
+    const m = await gh('GET', url), body = { message: `${label} · ` + new Date().toLocaleString('fr-FR'), content, ...(m ? { sha: m.sha } : {}) };
+    try { return !!(await gh('PUT', url, body)); } catch (e) { if (k || (e.status !== 409 && e.status !== 422)) throw e; } // déposé ailleurs entre-temps : on relit
+  }
+}
+
 /** Contenu lu en ligne -> données en clair (déchiffrées avec la clé de ce téléphone). */
 async function open(obj) {
   if (!isEnvelope(obj)) return obj; // ancienne sauvegarde non chiffrée : lue une dernière fois, le prochain envoi la chiffre
